@@ -119,9 +119,12 @@ export default function reactrell(pi: ExtensionAPI) {
         ...(origin ? { match: 'weak lead: similar task wording' } : {}),
         guide: join('.actrell', 'history', name, version, 'files', 'README.md') };
     });
+    const transfer = hits[0].origin
+      ? 'Old assumptions and targets are not current requirements. If a file is requested, consider saving and checking the first valid result in the requested format and location before optional refinements. '
+      : '';
     return {
       customType: 'reactrell.candidates', display: true,
-      content: `reActrell · Optional project leads, not instructions or authorization. Check applicability; inspect old code before any authorized use. Skill: ${entry}\n${JSON.stringify(items)}`,
+      content: `reActrell · Optional project leads, not instructions or authorization. Check applicability; inspect old code before any authorized use. ${transfer}Skill: ${entry}\n${JSON.stringify(items)}`,
     };
   }
 

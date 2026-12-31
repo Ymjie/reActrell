@@ -50,7 +50,9 @@ test('11 → 14: unchanged English card, published under a Chinese task heading,
   const next = session();
   const result = await next.begin(heading);
   assert.match(result.message.content, /replay-acceptance-coverage@1.*similar task wording/);
-  assert.doesNotMatch(result.message.content, /出发屏/);
+  assert.match(result.message.content, /Old assumptions.*requested format and location before optional refinements/);
+  assert.doesNotMatch(result.message.content, /出发屏|tape\.json|售票机/);
+  assert.equal(result.continue, undefined);
   assert.equal((await find('换成售票机做上线验收'))[0].ref, receipt.ref);
   assert.equal(await next.begin('只修改售票机的 README'), undefined);
   assert.equal(await next.begin('验收'), undefined);
@@ -58,7 +60,10 @@ test('11 → 14: unchanged English card, published under a Chinese task heading,
   await next.tool('read', kiosk, { path: 'unrelated.md' });
   assert.equal(next.end(), undefined);
   await next.tool('read', kiosk, { path: 'task.md' });
-  assert.match(next.end().entries[0].content, /similar task wording/);
+  const afterRead = next.end();
+  assert.equal(afterRead.continue, undefined);
+  assert.match(afterRead.entries[0].content, /similar task wording/);
+  assert.match(afterRead.entries[0].content, /requested format and location before optional refinements/);
   await next.tool('read', kiosk, { path: 'task.md' });
   assert.equal(next.end(), undefined);
   await cli(root, run, 'mute', receipt.ref);
@@ -133,5 +138,7 @@ test('opt-out and corrupt indexes do not interfere with explicit triggers', asyn
   }
   await writeFile(join(root, '.actrell/recall/sample@1/keys.json'), 'not JSON');
   assert.equal(await host.begin('库存对账流程'), undefined);
-  assert.match((await host.begin('explicit')).message.content, /sample@1/);
+  const explicit = (await host.begin('explicit')).message.content;
+  assert.match(explicit, /sample@1/);
+  assert.doesNotMatch(explicit, /Old assumptions|optional refinements/);
 });
