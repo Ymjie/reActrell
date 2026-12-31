@@ -1,8 +1,12 @@
-# <img src="assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> reActrell
+<h1 align="center"><img src="assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> reActrell</h1>
 
-[简体中文](README.md) · English　[![CI](https://github.com/Ymjie/reActrell/actions/workflows/ci.yml/badge.svg)](https://github.com/Ymjie/reActrell/actions/workflows/ci.yml) [![Node.js ≥22.19](https://img.shields.io/badge/Node.js-%E2%89%A522.19-43853d)](https://nodejs.org/)
+<p align="center">
+  <a href="README.md">简体中文</a> · English　
+  <a href="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml"><img src="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.19-43853d" alt="Node.js ≥22.19"></a>
+</p>
 
-reActrell lets coding agents keep the checks they discover in a project, along with the evidence behind them and the limits of their use. When related code or failures turn up later, the agent can revisit a check, test it, or reject it.
+<p align="center">An answer belongs to the question at hand. A method can reach questions yet to be asked.</p>
 
 ## Why reActrell if I already have Skills?
 

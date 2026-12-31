@@ -1,8 +1,12 @@
-# <img src="assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> reActrell
+<h1 align="center"><img src="assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> reActrell</h1>
 
-简体中文 · [English](README.en.md)　[![CI](https://github.com/Ymjie/reActrell/actions/workflows/ci.yml/badge.svg)](https://github.com/Ymjie/reActrell/actions/workflows/ci.yml) [![Node.js ≥22.19](https://img.shields.io/badge/Node.js-%E2%89%A522.19-43853d)](https://nodejs.org/)
+<p align="center">
+  简体中文 · <a href="README.en.md">English</a>　
+  <a href="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml"><img src="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%E2%89%A522.19-43853d" alt="Node.js ≥22.19"></a>
+</p>
 
-reActrell 让编程 Agent 把解题时发现的检查方法留在项目里，写明它为什么有效、什么时候不适用。下次遇到相关代码或失败，Agent 有机会重新看到这份方法，检验它，甚至推翻它。
+<p align="center">答案属于眼前的问题，方法却能抵达尚未提出的问题。</p>
 
 ## 已经有 Skill，为什么还需要 reActrell？
 
