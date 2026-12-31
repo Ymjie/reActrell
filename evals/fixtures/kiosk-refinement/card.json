@@ -1,0 +1,16 @@
+{
+  "kind": "method",
+  "summary": "When 3x trigger redundancy exceeds the record budget: prove the floor, use spec determinism for >=1x coverage, cover all ordered triples via line-digraph Euler tour",
+  "on": [
+    "acceptance replay trigger space exceeds record length cap"
+  ],
+  "paths": [],
+  "signals": [],
+  "avoid": "",
+  "uses": [],
+  "when": [],
+  "not_on": [
+    "spec says fault is intermittent"
+  ],
+  "not_when": []
+}

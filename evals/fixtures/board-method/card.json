@@ -1,0 +1,15 @@
+{
+  "kind": "method",
+  "summary": "Ordered replay that passes the good impl and catches every fault class: enumerate each trigger space fully, embed triggers >=3x, verify via a fault-injection simulator.",
+  "on": [
+    "acceptance replay",
+    "catch fault"
+  ],
+  "paths": [],
+  "signals": [],
+  "avoid": "",
+  "uses": [],
+  "when": [],
+  "not_on": [],
+  "not_when": []
+}

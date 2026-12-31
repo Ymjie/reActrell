@@ -1,0 +1,104 @@
+"""Offline checks for the model runner, no Pi or API required."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import run_cases as runner
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        runner.SCRATCH.mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=runner.SCRATCH)
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.case = runner.CASES / '09-label-batch'
+
+    def test_every_arm_has_the_intended_resources(self):
+        prompts = set()
+        for arm in runner.ARMS:
+            dest = self.root / arm
+            runner.prepare(self.case, dest, arm)
+            args = runner.pi_command(arm, True)
+            prompts.add(args[-1])
+            self.assertFalse((dest / 'verify.mjs').exists())
+            self.assertFalse((dest / 'solution').exists())
+            adapter = arm in ('seeded', 'reactrell', 'original', 'localized')
+            for flag, enabled in [('--extension', adapter), ('--skill', arm != 'baseline')]:
+                self.assertEqual(flag in args, enabled)
+                if enabled:
+                    self.assertTrue((dest / args[args.index(flag) + 1]).exists())
+            bundle = dest / '.actrell/history/request-history/1/files'
+            self.assertEqual(bundle.exists(), arm in ('passive', 'seeded'))
+            if bundle.exists():
+                for name in ('README.md', 'check.mjs'):
+                    self.assertEqual((bundle / name).read_bytes(), (runner.ROOT / 'examples/request-history' / name).read_bytes())
+        self.assertEqual(len(prompts), 1)
+
+    def test_kiosk_changes_only_one_prompt_cue(self):
+        import subprocess
+        source = runner.CASES / runner.KIOSK
+        prompt = runner.pi_command('baseline', True, runner.KIOSK)[-1]
+        self.assertIn('上线验收', prompt)
+        self.assertIn('上线验收', (runner.CASES / '11-board-replay/task.md').read_text().splitlines()[0])
+        for arm in ('original', 'localized'):
+            dest = self.root / arm
+            runner.prepare(source, dest, arm)
+            self.assertEqual(runner.pi_command(arm, True, runner.KIOSK)[-1], prompt)
+            bundle = dest / '.actrell/history/replay-acceptance-coverage/1/files'
+            self.assertEqual((bundle / 'README.md').read_bytes(), (runner.FIXTURE / 'README.md').read_bytes())
+            expected = json.loads((runner.FIXTURE / 'card.json').read_text())
+            if arm == 'localized':
+                expected['on'].append('上线验收')
+            self.assertEqual(json.loads((bundle / 'card.json').read_text()), expected)
+            def find(text):
+                raw = subprocess.check_output(['node', '.agents/skills/reactrell/run.mjs', 'find', text, '--auto'], cwd=dest)
+                return [r['ref'] for r in json.loads(raw)['matches']]
+            self.assertEqual(find(prompt), [runner.REPLAY] if arm == 'localized' else [])
+            self.assertEqual(find('修改售票机 README'), [])
+            self.assertEqual(find('acceptance replay'), [runner.REPLAY])
+
+    def test_grade_is_external_and_does_not_accept_a_broken_grader(self):
+        dest = self.root / 'project'
+        runner.prepare(self.case, dest, 'baseline')
+        (dest / 'verify.mjs').write_text('console.log(JSON.stringify({pass:true,failures:[]}));')
+        self.assertEqual(runner.grade(self.case, dest, os.environ)[0], 'fail')
+        (dest / 'verify.mjs').write_text('console.log("bad output");')
+        self.assertEqual(runner.grade(dest, dest, os.environ)[0], 'grader_error')
+
+    def test_errors_and_timeouts_are_not_scored(self):
+        event = json.dumps({'type': 'message_end', 'message': {
+            'role': 'assistant', 'stopReason': 'error', 'errorMessage': 'HTTP 503 private text'}})
+        for code, status in [(0, 'pi_error'), (1, 'pi_error'), (None, 'timeout')]:
+            with patch.object(runner, 'run', return_value=(code, event, '', 1)), patch.object(runner, 'grade') as grade:
+                row = runner.attempt(self.case, self.root / str(code), 'baseline', True, 420)
+                self.assertEqual(row['status'], status)
+                self.assertNotIn('private text', str(row))
+                grade.assert_not_called()
+
+    def test_timed_out_data_submission_is_separate_from_run_success(self):
+        with patch.object(runner, 'run', return_value=(None, '', '', 420)), \
+                patch.object(runner, 'grade', return_value=('pass', [])):
+            row = runner.attempt(runner.CASES / runner.KIOSK, self.root / 'job', 'baseline', True, 420)
+            self.assertEqual(row['status'], 'timeout')
+            self.assertEqual(row['artifact_status'], 'pass')
+
+    def test_only_reads_after_the_seed_hint_count(self):
+        folder = self.root / '.actrell'
+        folder.mkdir()
+        log = folder / 'usage.jsonl'
+        def event(kind, ref=runner.SEED):
+            return json.dumps({'event': kind, 'ref': ref}) + '\n'
+        log.write_text(event('read') + event('hint') + event('read', 'another@1'))
+        row = runner.observations('', self.root)
+        self.assertTrue(row['hint'])
+        self.assertFalse(row['read_after_hint'])
+        log.write_text(log.read_text() + event('read'))
+        self.assertTrue(runner.observations('', self.root)['read_after_hint'])
+
+
+if __name__ == '__main__':
+    unittest.main()

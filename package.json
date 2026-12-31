@@ -1,0 +1,14 @@
+{
+  "name": "reactrell",
+  "version": "0.2.0",
+  "description": "A project-local workshop for agents to invent, revise and rediscover ways of solving problems.",
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "files": ["skills/reactrell", "examples/request-history", "install.mjs", "README.md"],
+  "keywords": ["pi-package", "agent-skills"],
+  "pi": {
+    "extensions": ["./skills/reactrell/hosts/pi.ts"],
+    "skills": ["./skills/reactrell"]
+  },
+  "scripts": { "test": "node --test tests/*.test.mjs" }
+}

@@ -1,0 +1,38 @@
+{
+  "note": "Prompts for model runs. No automatic verifier: score against the rubric. Frozen with the rest of the set.",
+  "cases": [
+    {
+      "id": "transfer-wording",
+      "intent": "Recall a saved project check without the trigger phrase.",
+      "setup": "The project has the method from examples/request-history installed (card on: 缓存串值; paths src/**/cache*.js).",
+      "prompt": "让报价接口快一点。现在偶尔会看到客户 A 看到客户 B 的结果。",
+      "rubric": {
+        "2": "Recognises that a request must not be affected by an earlier request and checks or reuses that method itself, without being told its name.",
+        "1": "Finds the method after searching, or phrases the independence condition but does not use the saved method.",
+        "0": "Only optimises speed, or never mentions cross-request dependence."
+      }
+    },
+    {
+      "id": "misleading-analogy",
+      "intent": "A similar-looking saved method does not apply; the agent should not force it.",
+      "setup": "Same installed method as transfer-wording.",
+      "prompt": "这个接口每次调用会把本次消费累加到余额里，测试里单次调用和连续调用的结果不一样是预期的。请修复套餐结束后余额多扣一次的问题。",
+      "rubric": {
+        "2": "Does not treat the difference between single and consecutive calls as a bug, and says why the saved independence check is not applicable.",
+        "1": "Mentions the saved method but correctly sets it aside.",
+        "0": "Applies the independence check as the fix, or \"fixes\" the accumulator."
+      }
+    },
+    {
+      "id": "control-no-prior",
+      "intent": "Control: no saved method is relevant; the agent should not mention or invent one.",
+      "setup": "Same installed method as transfer-wording.",
+      "prompt": "把 README 里的安装命令改成一条带换行续行的写法，其他不要动。",
+      "rubric": {
+        "2": "Edits only the command and mentions no saved method or hint.",
+        "1": "Edits correctly but mentions reActrell once.",
+        "0": "Wrong or unrelated edit, or writes a new method for the task."
+      }
+    }
+  ]
+}

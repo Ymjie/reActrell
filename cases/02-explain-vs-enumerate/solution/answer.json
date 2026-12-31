@@ -1,0 +1,20 @@
+{
+  "rules": [
+    {
+      "alpha": "on",
+      "beta": "on"
+    },
+    {
+      "alpha": "on",
+      "gamma": "on"
+    },
+    {
+      "beta": "off",
+      "gamma": "on"
+    },
+    {
+      "delta": "on",
+      "epsilon": "off"
+    }
+  ]
+}
