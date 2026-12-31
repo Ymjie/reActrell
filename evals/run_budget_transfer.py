@@ -18,15 +18,11 @@ UNMETERED_EVENTS = {'compaction_start', 'compaction_end', 'summarization_retry_a
 
 
 def copy_history(history, dest):
-    for name in ('history', 'recall'):
-        origin = history / name
-        if origin.is_symlink():
-            raise ValueError(f'expected an ordinary history tree: {origin}')
-        if not origin.exists():
-            continue
-        if not origin.is_dir() or any(not (p.is_file() or p.is_dir()) or p.is_symlink() for p in origin.rglob('*')):
-            raise ValueError(f'expected an ordinary history tree: {origin}')
-        shutil.copytree(origin, dest / '.actrell' / name)
+    origin = history / 'history'
+    if origin.is_symlink() or not origin.is_dir() or any(
+            p.is_symlink() or not (p.is_file() or p.is_dir()) for p in origin.rglob('*')):
+        raise ValueError(f'expected an ordinary history tree: {origin}')
+    shutil.copytree(origin, dest / '.actrell/history')
 
 
 def snapshot_history(history, folder, ref):
@@ -84,7 +80,7 @@ def budget_result(row, marker, max_tokens, max_rounds):
     return row.get('artifact_status', 'inconclusive')
 
 
-def attempt(dest, history, ref, arm, max_tokens, max_rounds, timeout, *, interface_recall=False):
+def attempt(dest, history, ref, arm, max_tokens, max_rounds, timeout):
     source = CASES / TARGET
     prepare(source, dest, 'reactrell')
     copy_history(history, dest)
@@ -99,8 +95,7 @@ def attempt(dest, history, ref, arm, max_tokens, max_rounds, timeout, *, interfa
     scratch.mkdir()
     marker_path = scratch / 'budget.json'
     env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch),
-               EVAL_MAX_TOKENS=str(max_tokens), EVAL_MAX_ROUNDS=str(max_rounds), EVAL_BUDGET_MARKER=str(marker_path),
-               REACTRELL_INTERFACE_RECALL='1' if interface_recall else '0')
+               EVAL_MAX_TOKENS=str(max_tokens), EVAL_MAX_ROUNDS=str(max_rounds), EVAL_BUDGET_MARKER=str(marker_path))
     env.pop('NODE_TEST_CONTEXT', None)
     cmd = pi_command('reactrell', True, TARGET, sheet_only=True)
     cmd[-1:-1] = ['--extension', ROOT / 'evals/budget_guard.mjs']
@@ -156,11 +151,7 @@ def main():
     parser.add_argument('--tokens', type=positive, default=150_000)
     parser.add_argument('--rounds', type=positive, default=12)
     parser.add_argument('--repeats', type=positive, default=1)
-    parser.add_argument('--interface-recall', action='store_true',
-                        help='enable experimental task-sheet API matching in both arms')
     args = parser.parse_args()
-    if os.environ.get('REACTRELL_RECALL') == '0':
-        parser.error('unset REACTRELL_RECALL=0 before comparing hints')
     timeout = positive(os.environ.get('PI_TIMEOUT', '600'))
     history = args.history.resolve()
     if not (history / 'history').is_dir():
@@ -173,10 +164,9 @@ def main():
     with (folder / 'results.jsonl').open('x') as results:
         for n in range(1, args.repeats + 1):
             for arm in ARMS if n % 2 else reversed(ARMS):
-                row = attempt(folder / f'{arm}__{n}', frozen, args.ref, arm, args.tokens, args.rounds, timeout,
-                              interface_recall=args.interface_recall)
+                row = attempt(folder / f'{arm}__{n}', frozen, args.ref, arm, args.tokens, args.rounds, timeout)
                 row.update(n=n, source=SOURCE, case=TARGET, ref=args.ref, model=f'{PROVIDER}/{MODEL}',
-                           manifest=manifest, history_sha256=history_sha256, interface_recall=args.interface_recall,
+                           manifest=manifest, history_sha256=history_sha256,
                            max_tokens=args.tokens, max_rounds=args.rounds, timeout=timeout)
                 print(json.dumps(row, ensure_ascii=False), file=results, flush=True)
                 print(arm, n, row['status'], row['budget_result'], row.get('tokens'), row.get('turns'),

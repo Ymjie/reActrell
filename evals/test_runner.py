@@ -28,7 +28,7 @@ class RunnerTests(unittest.TestCase):
             prompts.add(args[-1])
             self.assertFalse((dest / 'verify.mjs').exists())
             self.assertFalse((dest / 'solution').exists())
-            adapter = arm in ('seeded', 'reactrell', 'original', 'localized', 'auto_recall')
+            adapter = arm in ('seeded', 'reactrell', 'original', 'localized')
             for flag, enabled in [('--extension', adapter), ('--skill', arm != 'baseline')]:
                 self.assertEqual(flag in args, enabled)
                 if enabled:
@@ -40,13 +40,13 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual((bundle / name).read_bytes(), (runner.ROOT / 'examples/request-history' / name).read_bytes())
         self.assertEqual(len(prompts), 1)
 
-    def test_kiosk_keeps_same_prompt_and_only_changes_cue_or_index(self):
+    def test_kiosk_keeps_same_prompt_and_only_changes_one_cue(self):
         import subprocess
         source = runner.CASES / runner.KIOSK
         prompt = runner.pi_command('baseline', True, runner.KIOSK)[-1]
         self.assertIn('上线验收', prompt)
         self.assertIn('上线验收', (runner.CASES / '11-board-replay/task.md').read_text().splitlines()[0])
-        for arm in ('original', 'localized', 'auto_recall'):
+        for arm in ('original', 'localized'):
             dest = self.root / arm
             runner.prepare(source, dest, arm)
             self.assertEqual(runner.pi_command(arm, True, runner.KIOSK)[-1], prompt)
@@ -61,7 +61,6 @@ class RunnerTests(unittest.TestCase):
             def find(text):
                 raw = subprocess.check_output(['node', '.agents/skills/reactrell/run.mjs', 'find', text, '--auto'], cwd=dest)
                 return [r['ref'] for r in json.loads(raw)['matches']]
-            self.assertEqual((dest / '.actrell/recall' / runner.REPLAY / 'keys.json').exists(), arm == 'auto_recall')
             self.assertEqual(find(prompt), [] if arm == 'original' else [runner.REPLAY])
             self.assertEqual(find(sheet_prompt), [])
             self.assertEqual(find('修改售票机 README'), [])
@@ -107,7 +106,7 @@ class RunnerTests(unittest.TestCase):
                     stream += json.dumps(dict(type='message_end', message=dict(role='assistant', stopReason='error')))
                 return code, stream, 'private text', 42
             with patch.object(runner, 'run', side_effect=interrupted), patch.object(runner, 'grade', return_value=('pass', [])):
-                row = runner.attempt(source, dest, 'auto_recall', True, 420)
+                row = runner.attempt(source, dest, 'localized', True, 420)
             self.assertEqual(row['status'], expected)
             self.assertTrue(row['hint'] and row['read_after_hint'] and row['guide_requested'])
             self.assertEqual(row['artifact_status'], 'pass')
@@ -141,18 +140,18 @@ class RunnerTests(unittest.TestCase):
         shared = dict(case=runner.KIOSK, n=1, model='test', manifest='frozen', hidden=True, timeout=420)
         control = dict(shared, arm='original', status='pass', turns=20, tokens=100, token_turns=20,
                        token_breakdown=dict(input=30, output=50, cacheRead=20))
-        recall = dict(shared, arm='auto_recall', status='pass', turns=19, tokens=120, token_turns=19,
-                      token_breakdown=dict(input=20, output=30, cacheRead=70, cacheWrite=0))
-        pair, = compare_usage.compare([control, recall])
+        localized = dict(shared, arm='localized', status='pass', turns=19, tokens=120, token_turns=19,
+                         token_breakdown=dict(input=20, output=30, cacheRead=70, cacheWrite=0))
+        pair, = compare_usage.compare([control, localized])
         self.assertEqual((pair['round_delta'], pair['token_delta'], pair['token_delta_percent']), (-1, 20, 20.0))
         self.assertEqual(pair['token_breakdown_delta'], dict(input=-10, output=-20, cacheRead=50))
         for change in [dict(status='timeout', artifact_status='pass'), dict(status='pi_error'), dict(token_turns=18)]:
-            partial, = compare_usage.compare([control, dict(recall, **change)])
+            partial, = compare_usage.compare([control, dict(localized, **change)])
             self.assertNotIn('token_delta', partial)
             if 'status' in change:
                 self.assertNotIn('round_delta', partial)
-                self.assertEqual(partial['auto_recall']['token_accounting'], 'observed_only')
-        different = list(compare_usage.compare([control, dict(recall, sheet_only=True)]))
+                self.assertEqual(partial['localized']['token_accounting'], 'observed_only')
+        different = list(compare_usage.compare([control, dict(localized, sheet_only=True)]))
         self.assertEqual(len(different), 2)
         self.assertTrue(all('token_delta' not in row for row in different))
         with self.assertRaises(ValueError):
@@ -166,16 +165,13 @@ class RunnerTests(unittest.TestCase):
                        cwd=learner, input=b'Guide.', capture_output=True, check=True)
         origin = learner / '.actrell'
         (origin / 'usage.jsonl').write_text('not part of history\n')
-        (origin / 'recall').mkdir()
-        (origin / 'recall' / 'sample@1').mkdir()
-        (origin / 'recall' / 'sample@1' / 'keys.json').write_text('[]')
         snap, digest = budget.snapshot_history(origin, self.root / 'frozen', 'sample@1')
-        (origin / 'recall' / 'sample@1' / 'keys.json').write_text('["changed"]')
+        (origin / 'history/sample/1/files/README.md').write_text('Changed after snapshot.')
         for arm in budget.ARMS:
             dest = self.root / arm
             budget.copy_history(snap, dest)
             self.assertFalse((dest / '.actrell/usage.jsonl').exists())
-            self.assertEqual((dest / '.actrell/recall/sample@1/keys.json').read_text(), '[]')
+            self.assertEqual(list((dest / '.actrell').iterdir()), [dest / '.actrell/history'])
             self.assertEqual((dest / '.actrell/history/sample/1/files/README.md').read_text(), 'Guide.')
         self.assertEqual(len(digest), 64)
         with self.assertRaises(ValueError):

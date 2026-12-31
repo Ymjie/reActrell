@@ -21,7 +21,7 @@ function phrases(values, label) {
 // Situations the Pi adapter can observe while a request is in progress. They describe
 // what is happening, not what the task is about, so a method about a blind spot can be
 // offered at the moment it matters even when the user's words differ from last time.
-export const SITUATIONS = ['after-failure', 'repeated-failure', 'revisit-file', 'wrapping-up'];
+export const SITUATIONS = ['after-failure', 'repeated-failure', 'revisit-file', 'edited-cleanly'];
 
 function situationList(values, label) {
   requireThat(Array.isArray(values) && values.length <= SITUATIONS.length, `${label}: expected up to ${SITUATIONS.length} situations`);
@@ -148,14 +148,13 @@ function codeMatcher(parts, terms) {
   return term => matches.has(term);
 }
 
-/** Keep prompt exclusions in force for later tool events without storing the prompt. */
-export function eligible(records, text = '', situations = []) {
+/** Apply prompt exclusions once, without retaining user text across tool events. */
+export function eligible(records, text) {
   const contains = matcher(fold(text.slice(0, 16000)));
-  return records.filter(({ card }) => !card.not_on?.some(contains) &&
-    !card.not_when?.some(name => situations.includes(name)));
+  return records.filter(({ card }) => !card.not_on?.some(contains));
 }
 
-/** Explicit triggers and (for manual lookup only) fuzzy words. */
+/** Explicit triggers, plus fuzzy words for manual lookup. */
 export function rank(records, { text = '', paths = [], pathPatterns = [], source = '', diagnostic = [],
   situations = [], automatic = false, limit = 6 } = {}) {
   const query = fold(text.slice(0, 16000));

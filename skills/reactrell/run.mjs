@@ -5,8 +5,7 @@ import { resolve } from 'node:path';
 import { distinguish } from './lab.mjs';
 import { assess } from './lib/assess.mjs';
 import { bytes, canonicalProjectPath, requireThat, rootAt } from './lib/files.mjs';
-import { eligible, rank, SITUATIONS } from './lib/match.mjs';
-import { recall, taskKeys } from './lib/recall.mjs';
+import { rank, SITUATIONS } from './lib/match.mjs';
 import { usageSummary } from './lib/usage.mjs';
 import { Workshop } from './lib/workspace.mjs';
 
@@ -20,7 +19,7 @@ const usage = `reActrell · run from the target project root, or add --project D
   inspect NAME@N               preview a draft, including every file that would be saved
   publish NAME@N --note TEXT   snapshot source, make discoverable, find related open needs/methods
   find [TEXT] [--path FILE] [--source TEXT] [--error TEXT] [--when SITUATION] [--auto]
-                               search or test triggers; --auto respects mute and task wording fallback
+                               search or test triggers; --auto uses only explicit triggers
   show NAME[@N]                verify snapshot and locate source, evidence and references
   list [--all]                 current cards, or all revisions including retired ones
   SITUATION is one of: ${SITUATIONS.join(', ')}
@@ -122,13 +121,8 @@ async function main([command, ...args]) {
       const paths = (await Promise.all((v.path ?? []).map(p => canonicalProjectPath(root, root, p)))).filter(Boolean);
       const situations = situationValues(v.when, '--when');
       const { records, errors } = await workshop.catalog({ hints: v.auto });
-      const matches = rank(records, { text: arg, paths, source: v.source, diagnostic: v.error,
-        situations: situations ?? [], automatic: v.auto });
-      if (arg && !matches.length) {
-        const hit = await recall(root, eligible(records, arg, situations), taskKeys(arg));
-        if (hit) matches.push(hit);
-      }
-      return { matches, errors };
+      return { matches: rank(records, { text: arg, paths, source: v.source, diagnostic: v.error,
+        situations: situations ?? [], automatic: v.auto }), errors };
     }
     case 'distinguish': return distinguish(JSON.parse(await readInput(root, arg)));
     case 'assess': return assess(JSON.parse(await readInput(root, arg)));

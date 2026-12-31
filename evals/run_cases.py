@@ -17,7 +17,7 @@ CASES = ROOT / 'cases'
 SCRATCH = ROOT / '.tmp' / 'eval-runs'
 PROVIDER, MODEL = 'magpie', 'icompify/qwen4-35b'
 BOARD = '11-board-replay'
-REPLAY_ARMS = ('original', 'localized', 'auto_recall')
+REPLAY_ARMS = ('original', 'localized')
 ADAPTER_ARMS = ('reactrell', 'seeded', *REPLAY_ARMS)
 ARMS = ('baseline', 'skill', 'reactrell', 'passive', 'seeded', *REPLAY_ARMS)
 SEED = 'request-history@1'
@@ -57,11 +57,6 @@ def prepare(source, dest, arm, hidden=True):
         for cue in card['on']:
             args.extend(['--on', cue])
         subprocess.run(args, cwd=dest, capture_output=True, check=True, timeout=30)
-        if arm == 'auto_recall':
-            # Simulate the source task's heading only; never use target wording to build the index.
-            heading = (CASES / BOARD / 'task.md').read_text().splitlines()[0].lstrip('# ')
-            subprocess.run(['node', ROOT / 'evals/build_recall_index.mjs', dest, REPLAY, heading],
-                           cwd=dest, check=True, timeout=30, stdout=subprocess.DEVNULL)
     if arm in ('passive', 'seeded'):
 
         def workshop(*args):
@@ -245,11 +240,11 @@ def check_manifest(cases):
     return hashlib.sha256(raw).hexdigest()
 
 
-def main(default_cases=None, default_arms=None, default_repeats=1):
+def main(default_cases=None, default_arms=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases', nargs='?', default=default_cases)
     parser.add_argument('arms', nargs='?', default=default_arms or 'baseline,skill,reactrell')
-    parser.add_argument('repeats', nargs='?', type=int, default=default_repeats)
+    parser.add_argument('repeats', nargs='?', type=int, default=1)
     parser.add_argument('--sheet-only', action='store_true', help='omit the kiosk title from the user prompt in every arm')
     args = parser.parse_args()
     cases, arms = (args.cases or '').split(','), args.arms.split(',')
@@ -258,8 +253,6 @@ def main(default_cases=None, default_arms=None, default_repeats=1):
         parser.error(f'choose case directories and arms from {ARMS}; repeats must be positive')
     if set(arms).intersection(REPLAY_ARMS) and cases != [KIOSK]:
         parser.error(f'{REPLAY_ARMS} require {KIOSK} alone')
-    if 'auto_recall' in arms and os.environ.get('REACTRELL_RECALL') == '0':
-        parser.error('auto_recall requires task wording recall; unset REACTRELL_RECALL=0')
     hidden = os.environ.get('HIDE_VERIFIER', '1') != '0'
     timeout = int(os.environ.get('PI_TIMEOUT', '420'))
     if timeout < 1:
@@ -268,7 +261,7 @@ def main(default_cases=None, default_arms=None, default_repeats=1):
         parser.error('duplicate case or arm; use repeats instead')
     SCRATCH.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix='batch-', dir=SCRATCH))
-    manifest = check_manifest([*cases, BOARD] if 'auto_recall' in arms else cases)
+    manifest = check_manifest(cases)
     print(folder, flush=True)
     with (folder / 'results.jsonl').open('x') as results:
         for n in range(args.repeats):

@@ -16,12 +16,10 @@ python3 -B evals/run_cases.py 09-label-batch,10-stock-stream baseline,reactrell,
 python3 -B evals/run_transfer.py 12-posters baseline,reactrell,passive,seeded 1
 python3 -B evals/run_transfer.py 14-ticket-kiosk original,localized,baseline 1
 
-# 任务措辞召回：同一英文卡，有无 11 号标题索引。各 1 次，可调 RECALL_REPEATS。
-python3 -B evals/run_recall_eval.py
-# 更贴近日常用法：用户不附题名，只让模型读 task.md。
-python3 -B evals/run_recall_eval.py --sheet-only
+# 不附题名，只让模型读 task.md。
+python3 -B evals/run_transfer.py 14-ticket-kiosk original,localized 1 --sheet-only
 
-# 汇总同一批次；也可传入配置一致、各自只有一组的两个结果文件。
+# 比较同一批次的 localized 和 original；也可传入配置一致、各自只有一组的两个结果文件。
 python3 -B evals/compare_usage.py /path/to/results.jsonl
 ```
 
@@ -36,9 +34,8 @@ python3 -B evals/compare_usage.py /path/to/results.jsonl
 | `seeded` | 有 | 有 | 与 passive 相同 |
 | `original` | 有 | 有 | 11 号运行中 Qwen 自己留下的卡片及正文 |
 | `localized` | 有 | 有 | original 仅追加一个中文 `--on` |
-| `auto_recall` | 有 | 有 | original 仅追加从 11 号任务标题生成的索引 |
 
-各组都关闭全局发现，按组显式传 `--skill` 和 `--extension`。Pi 1.12 下这两个显式路径仍生效；仅使用 `--no-extensions` 而不显式加载会丢失适配器。没有系统提示强制读 Skill。`seeded` 的 `src/**/*.mjs` 是刻意宽泛的实验条件，测线索送达后是否适用，不测语义检索。`original`、`localized`、`auto_recall` 仅用于 14。默认给该题各组相同的中文题名；加 `--sheet-only` 时，各组都不附题名。文件内的文字不会自动匹配 `--on`，但读到明确提及的 Markdown 任务单标题后，可以尝试措辞召回。
+各组都关闭全局发现，按组显式传 `--skill` 和 `--extension`。Pi 1.12 下这两个显式路径仍生效；仅使用 `--no-extensions` 而不显式加载会丢失适配器。没有系统提示强制读 Skill。`seeded` 的 `src/**/*.mjs` 是刻意宽泛的实验条件，测线索送达后是否适用，不测语义检索。`original`、`localized` 仅用于 14。默认给该题各组相同的中文题名；加 `--sheet-only` 时，各组都不附题名。`--on` 只匹配用户请求，不匹配读取的文件。
 
 `hint` 是指定版本的提示记录，`method_read` 是该版本有读取记录（可能是附件），`read_after_hint` 要求读取发生在提示之后，`guide_requested` 是 Pi `read` 请求了指南。通过 Bash 阅读可能不被记录。`new_records` 列出非预装版本；`linked_methods` 只列出通过 `from` 或 `uses` 明确引用预装版本的新增活跃方法。引用不代表内容正确，也不代表提示改变了交付。
 
@@ -61,7 +58,7 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 
 ### 11 → 14：模型会不会推翻自己的旧建议？
 
-11 号空历史组（`batch-lsd6pfv6`）主动保存了 `replay-acceptance-coverage@1`。`fixtures/board-method/` 保留其原卡和正文。原卡只有 `acceptance replay`、`catch fault`。14 号实验**人工**追加的 `上线验收` 来自 11 号标题，正文没有改。离线检查验证原卡对中文题名不触发，追加后触发，两者都不匹配无关 README 请求。新的任务措辞召回机制可以提供弱提示而不改原卡；下文单独记录这种对照，不与此前的人工追加实验合并。
+11 号空历史组（`batch-lsd6pfv6`）主动保存了 `replay-acceptance-coverage@1`。`fixtures/board-method/` 保留其原卡和正文。原卡只有 `acceptance replay`、`catch fault`。14 号实验**人工**追加的 `上线验收` 来自 11 号标题，正文没有改。离线检查验证原卡对中文题名不触发，追加后触发，两者都不匹配无关 README 请求。
 
 - `localized`：737,654 token／20 轮完成，触发并读取指南，93 屏覆盖全部 84 种三屏记录。还保存了 [`replay-budget-floor@1`](fixtures/kiosk-refinement/README.md)（仅作为结果留档，不注入实验），明确引用旧指南第三条：125 屏最多只有 123 个三屏窗口，不够让每种情况出现 3 次；题目保证每次触发必错，故一次就足够。新卡仍只用了英文触发词。
 - `baseline`：超时，旧脚本未记录轮次与 token，但现场已生成的 93 屏文件用外部验证器复验也通过。不能把这次超时当作原生不会解。
@@ -69,20 +66,9 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 
 完整样本来自 `batch-juvx8a66`，另两次原卡错误来自 `batch-1979t67y`、`batch-8gr4ex0a`。本轮最终冻结清单摘要为 `893455e3e11511c0f650ccdd21de6dd1be1a63b2d871bd8c99f6fc7a46972a3f`。以上结果发生在调整 Skill 保存指引之前，新指引能否让模型自行留下合适的本地语言线索仍需另测。
 
-## 任务措辞召回（11 → 14）
+## 已移除的措辞召回实验（11 → 14，仅留历史结果）
 
-`evals/run_recall_eval.py` 只比较两件事：同一张英文触发词卡片，有没有从 11 号任务标题留下的召回索引。
-
-| 组 | 卡片 | 索引 |
-|---|---|---|
-| `original` | `acceptance replay`、`catch fault` | 无 |
-| `auto_recall` | 同上，不追加中文 `--on` | 用 11 号标题「出发屏上线验收」预建 `.actrell/recall/` |
-
-索引由 `evals/build_recall_index.mjs` 按与 Pi 适配器相同的 `taskKeys` 生成，模拟同一次会话里 `keep` 成功回执后的写入，不改卡片、不改题目。14 号提示以「售票机上线验收」开头，与索引的唯一四字交集是「上线验收」。
-
-在比较收益时，`original` 仍可通过 Skill 或命令主动查找旧方法；这是要保留的对照能力。`REACTRELL_RECALL=0` 可关闭项目内的措辞召回；跑 `auto_recall` 对照时不要设置它。
-
-### 交付提醒：实测与限制
+旧版 `auto_recall` 组在原卡之外预建 11 号题名指纹，和 14 号题名共享「上线验收」。`original` 不建索引，仍可主动查找方法。这些实验没有证明收益，当前代码不再构建或查询指纹。历史实现及复跑说明见提交 `786cf63`。
 
 早期带题名的实验组 3 次均收到提示、随后读取指南：2 次在交付前报错，1 次超时。超时运行里，已有覆盖全部 84 种窗口的状态序列，但没有生成 `tape.json`。事后把状态序列转成规定格式并用旧机型补上票价，得到的文件通过冻结验证器；这不是原运行的交付，原评分不变。同期无索引对照也超时且没有交付。记录：`recall-eval-jjs3ytid`、`recall-retry-qbesl78q`、`recall-retry2-ad3nlubv`。
 
@@ -101,14 +87,14 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 
 ## 固定 token／轮次预算：06 → 08
 
-选择此前未用于措辞召回调优的两道冻结题。06 号首跑通过但没有保存；另开源会话，在原提示末尾只追加 `If you find a reusable method, optionally leave it in this project’s reActrell workshop.`。这次通过，模型自己保存了 `stale-load-cache-write@1`，Pi 自动建索引。源会话用量为 93,381 token／10 轮，不计入目标任务成本。其产物在 `.tmp/eval-runs/learn-06-1ngmd1k5/source/.actrell`；首跑在 `batch-mm7clze2`，151,847 token／12 轮。
+06 号首跑通过但没有保存；另开源会话，在原提示末尾只追加 `If you find a reusable method, optionally leave it in this project’s reActrell workshop.`。这次通过，模型自己保存了 `stale-load-cache-write@1`。源会话用量为 93,381 token／10 轮，不计入目标任务成本。其产物在 `.tmp/eval-runs/learn-06-1ngmd1k5/source/.actrell`；首跑在 `batch-mm7clze2`，151,847 token／12 轮。
 
 ```sh
 python3 -B evals/run_budget_transfer.py /path/to/source/.actrell stale-load-cache-write@1 \
   --tokens 150000 --rounds 12 --repeats 1
 ```
 
-两组同模型、同一条“读 `task.md`”的用户请求、同一份冻结历史及索引、同一隐藏验证器。`muted` 只静音唯一活跃版本，仍能手动查找；`active` 正常发现。不会复制源任务文件、会话或用量日志。评测单独加载预算守卫，并关闭自动压缩和重试；若观察到这些额外流程，标记为不可判定。`PI_TIMEOUT` 只是防挂起护栏。
+两组同模型、同一条“读 `task.md`”的用户请求、同一份冻结的已发布历史、同一隐藏验证器。`muted` 只静音唯一活跃版本，仍能手动查找；`active` 正常发现。不会复制源任务文件、会话或用量日志。评测单独加载预算守卫，并关闭自动压缩和重试；若观察到这些额外流程，标记为不可判定。`PI_TIMEOUT` 只是防挂起护栏。
 
 token 以每个完整回复的 Pi 用量回执累加，不是提前限制供应商生成的硬上限。超过上限的最后一轮不能执行其工具，也不算预算内交付。恰好到预算时，允许该轮工具完成，不再继续请求；若此时冻结验证器通过，算预算内交付。已确认由守卫制造的末尾零用量中止事件不计为模型回复；原事件数仍单列。缺用量、外部中断和守卫未加载不算通过，也不当作可比的省 token 样本。结果在 `.tmp/eval-runs/budget-transfer-*/results.jsonl`。
 
@@ -121,11 +107,11 @@ token 以每个完整回复的 Pi 用量回执累加，不是提前限制供应�
 
 这里的负结果是**没有自然命中**，不是“模型用了旧方法但更费 token”。源索引的 6 个指纹与目标任务标题的 3 个指纹没有交集，旧卡的显式触发也没出现。两组没有观察到方法使用，闭环未建立；不补同义触发词，也不把数值差归因于召回。另用单轮及 1 token 上限验证了守卫停止行为，这些冒烟运行不纳入对照。
 
-### 实验补充：任务单接口交叉匹配
+### 已移除的任务单接口匹配实验（仅留历史结果）
 
-针对上述漏召回，增加默认关闭的 `REACTRELL_INTERFACE_RECALL=1`：在用户点名并已读取的 Markdown 任务单里，用标题至少两个英语实词加上正文里相同的内联调用名，对照已有索引的旧卡 `summary` / `on`。不持久化或引用任务单正文，不扩大普通 `find`，不增加读取或模型调用。复跑时向上一节命令加 `--interface-recall`（两组设置相同；对照仍只静音该方法）。这对已经用于观察漏召回的 06 → 08 是开发回归，不是未见验证。
+旧版尝试用任务单标题与正文中的接口名交叉匹配旧卡。06 → 08 已用于观察漏召回，是开发回归，不是未见验证。
 
 - 开发试跑 `budget-transfer-umxn0nx5`：提示组主动读指南，保存 `async-inflight-identity-guard@1`，明确把同步版计数器改成异步请求的身份判断；80,752 token／11 轮通过。两组安装发生在一次代码修整的前后（静音组 24,761 token／6 轮通过），因此不当作同版本成本对照。
 - 同版本复跑 `budget-transfer-ahx1n_rf`：两组都通过。静音组 97,175 token／11 轮；提示组 132,408 token／9 轮（多 35,233 token，约 36.3%，少 2 轮），有提示但未观察到打开指南或引用。输出分别为 9,071 与 18,629 token，差额并非全由缓存读取造成。
 
-新规则提高了这条链路的送达覆盖，尚未证明降低成本或提高预算内通过率，所以保持实验开关，不默认启用。
+该规则提高了这条链路的送达覆盖，未证明降低成本或提高预算内通过率，现已移除。

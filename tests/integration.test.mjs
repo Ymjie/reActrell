@@ -221,22 +221,51 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
 });
 
+test('published cards do not inherit prompt wording, task headings or successful Bash output', async t => {
+  const { root, run } = await install(t, '--pi');
+  const { default: extension } = await import(pathToFileURL(join(root, '.pi/extensions/reactrell/index.ts')));
+  const hooks = {};
+  extension({ on(name, handler) { hooks[name] = handler; }, registerCommand() {} });
+  const ctx = { cwd: root, isProjectTrusted: () => true, ui: { notify() {} } };
+  const begin = prompt => hooks.before_agent_start({ messageType: 'user', prompt }, ctx);
+  const sheet = { toolName: 'read', input: { path: 'task.md' }, content: [{ type: 'text', text: '# Inventory reconciliation' }] };
+  await begin('Warehouse accounting: read task.md');
+  await hooks.tool_result(sheet, ctx);
+  const receipt = await cliInput(root, run, 'Guide.', 'keep', 'audit', '--summary', 'Check counts', '--on', 'audit stock');
+  await hooks.tool_result({ toolName: 'bash', isError: false, content: [{ type: 'text', text: JSON.stringify(receipt) }] }, ctx);
+  await assert.rejects(readFile(join(root, '.actrell/recall', receipt.ref, 'keys.json')), { code: 'ENOENT' });
+  assert.equal(await begin('Warehouse accounting: read task.md'), undefined);
+  await hooks.tool_result(sheet, ctx);
+  assert.equal(hooks.turn_end({ outcome: 'completed', entries: [], toolResults: [{}] }, ctx), undefined);
+  assert.match((await begin('audit stock')).message.content, /audit@1/);
+});
+
 test('Pi hooks use situations, negative triggers, a one-time save note and local usage metadata', async t => {
   const { root, run } = await install(t, '--pi');
   await cliInput(root, run, '解释全部样本不等于穷尽全部解。', 'keep', 'coverage-need', '--need',
-    '--summary', '验收检查是否漏掉某类解', '--when', 'wrapping-up');
+    '--summary', '验收检查是否漏掉某类解', '--when', 'edited-cleanly');
   await cliInput(root, run, '累计器结果必然依赖前序请求。', 'keep', 'accumulator', '--summary', '对比请求历史',
-    '--on', '缓存串值', '--not-on', '累计器');
+    '--on', '缓存串值', '--not-on', '累计器', '--signal', 'cacheRead', '--not-when', 'after-failure');
   const { default: extension } = await import(pathToFileURL(join(root, '.pi/extensions/reactrell/index.ts')));
   const hooks = {};
   extension({ on: (name, handler) => { hooks[name] = handler; }, registerCommand: () => {} });
   const ctx = { cwd: root, isProjectTrusted: () => true, ui: { notify: () => {} } };
   const begin = prompt => hooks.before_agent_start({ messageType: 'user', prompt }, ctx);
   const boundary = { outcome: 'completed', entries: [], toolResults: [{}] };
-  await begin('让这个改动收尾吧');
-  await hooks.tool_result({ toolName: 'write', input: { path: 'src/route.js', content: 'export const x = 1;' } }, ctx);
-  const wrapped = hooks.turn_end(boundary, ctx);
-  assert.match(wrapped?.entries[0]?.content ?? '', /coverage-need@1/);
+  const read = { toolName: 'read', input: { path: 'src/route.js' }, content: [{ type: 'text', text: 'cacheRead()' }] };
+  const write = { toolName: 'write', input: { path: 'src/route.js', content: 'export const x = 1;' } };
+  await begin('这里是累计器');
+  await hooks.tool_result(read, ctx);
+  assert.equal(hooks.turn_end(boundary, ctx), undefined);
+  await begin('检查路由');
+  await hooks.tool_result(read, ctx);
+  await hooks.tool_result(write, ctx);
+  await hooks.tool_result({ toolName: 'bash', isError: true }, ctx);
+  assert.equal(hooks.turn_end(boundary, ctx), undefined);
+  await begin('调整路由');
+  await hooks.tool_result(write, ctx);
+  const edited = hooks.turn_end(boundary, ctx);
+  assert.match(edited?.entries[0]?.content ?? '', /coverage-need@1/);
   await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 2;' }] } }, ctx);
   const again = hooks.turn_end(boundary, ctx);
   assert.equal(again.entries[0].customType, 'reactrell.note');
@@ -251,5 +280,5 @@ test('Pi hooks use situations, negative triggers, a one-time save note and local
   assert.deepEqual(hinted, { ref: 'coverage-need@1', hints: 1, nearby: 0, reads: 0 });
   await hooks.tool_result({ toolName: 'read', input: { path: '.actrell/history/coverage-need/1/files/README.md' } }, ctx);
   assert.equal((await cli(root, run, 'usage')).refs.find(r => r.ref === 'coverage-need@1').reads, 1);
-  assert.doesNotMatch(await readFile(join(root, '.actrell/usage.jsonl'), 'utf8'), /收尾|累计器|解释/);
+  assert.doesNotMatch(await readFile(join(root, '.actrell/usage.jsonl'), 'utf8'), /路由|累计器|解释/);
 });

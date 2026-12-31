@@ -1,6 +1,5 @@
 /** Metadata-only feedback: which hints were shown and whether a method file was later read. */
 import { closeSync, constants, lstatSync, mkdirSync, openSync, writeSync } from 'node:fs';
-import { constants as fsConstants, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bytes, directory, requireThat } from './files.mjs';
 import { parseRef } from './match.mjs';
@@ -23,28 +22,7 @@ function line(event) {
   return text;
 }
 
-/** Never stores conversation or file content. Errors are the caller's to ignore. */
-export async function recordUsage(root, event) {
-  const text = line(event);
-  await directory(root, '.actrell', true);
-  const path = join(root, LOG);
-  let existing;
-  try { existing = await lstat(path); }
-  catch (e) { if (e.code !== 'ENOENT') throw e; }
-  if (existing) {
-    requireThat(existing.isFile() && existing.nlink === 1, `Refusing to append to linked or non-regular usage log: ${LOG}`);
-    if (existing.size >= MAX_BYTES) return { recorded: false, reason: 'usage log is full' };
-  }
-  const file = await open(path, fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | O_NOFOLLOW, 0o644);
-  try {
-    await file.write(text);
-  } finally {
-    await file.close();
-  }
-  return { recorded: true };
-}
-
-// Same rules, synchronous, so a host hook can record without awaiting.
+// Synchronous so a host hook can record without awaiting.
 export function recordUsageSync(root, event) {
   const text = line(event);
   const dir = join(root, '.actrell');

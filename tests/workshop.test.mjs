@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Workshop } from '../skills/reactrell/lib/workspace.mjs';
 import { card, glob, nearbyHint, parseRef, rank } from '../skills/reactrell/lib/match.mjs';
 import { bytes, projectPath } from '../skills/reactrell/lib/files.mjs';
-import { recordUsage, recordUsageSync, usageSummary } from '../skills/reactrell/lib/usage.mjs';
+import { recordUsageSync, usageSummary } from '../skills/reactrell/lib/usage.mjs';
 import { cli, cliInput, project, repo } from './util.mjs';
 
 async function draft(w, name, options, guide = 'A method with an explicit precondition.\n') {
@@ -269,16 +269,18 @@ test('matching and references are local and distinguish explicit hints from broa
 
 test('situation triggers hint only in the named situation; negative triggers suppress automatic hints but stay visible to manual lookup', () => {
   const guarded = card({ summary: 'Check whether acceptance misses a class of solutions',
-    when: ['wrapping-up'], not_on: ['累计器'], not_when: ['revisit-file'] });
+    when: ['edited-cleanly'], not_on: ['累计器'], not_when: ['revisit-file'] });
   const r = [{ ref: 'coverage@1', card: guarded }];
   assert.deepEqual(rank(r, { automatic: true }), []);
   assert.deepEqual(rank(r, { automatic: true, situations: ['after-failure'] }), []);
-  assert.deepEqual(rank(r, { automatic: true, situations: ['wrapping-up'] })[0].when, ['wrapping-up']);
-  assert.deepEqual(rank(r, { automatic: true, situations: ['wrapping-up', 'revisit-file'] }), []);
-  assert.deepEqual(rank(r, { automatic: true, text: 'the accumulator 累计器', situations: ['wrapping-up'] }), []);
-  const manual = rank(r, { text: '累计器', situations: ['wrapping-up'] })[0];
+  assert.deepEqual(rank(r, { automatic: true, situations: ['edited-cleanly'] })[0].when, ['edited-cleanly']);
+  assert.deepEqual(rank(r, { automatic: true, situations: ['edited-cleanly', 'revisit-file'] }), []);
+  assert.deepEqual(rank(r, { automatic: true, text: 'the accumulator 累计器', situations: ['edited-cleanly'] }), []);
+  const manual = rank(r, { text: '累计器', situations: ['edited-cleanly'] })[0];
   assert.deepEqual(manual.suppressedBy, ['累计器']);
-  assert.deepEqual(manual.when, ['wrapping-up']);
+  assert.deepEqual(manual.when, ['edited-cleanly']);
+  assert.throws(() => card({ summary: 'x', when: ['wrapping-up'] }), /when: use/);
+  assert.throws(() => card({ summary: 'x', not_when: ['wrapping-up'] }), /not_when: use/);
   const loose = card({ summary: '并发请求 错读旧数据', nearby: true, not_when: ['after-failure'] });
   assert.equal(nearbyHint([{ ref: 'loose@1', card: loose }], '并发请求读到旧数据').ref, 'loose@1');
   assert.equal(nearbyHint([{ ref: 'loose@1', card: loose }], '并发请求读到旧数据', { situations: ['after-failure'] }), undefined);
@@ -291,17 +293,18 @@ test('situations and negative triggers round-trip through the CLI and can be cle
   const run = join(repo, 'skills/reactrell/run.mjs');
   await assert.rejects(cliInput(root, run, 'Note.', 'keep', 'bad', '--summary', 'x', '--when', 'bored'), /--when expects/);
   await cliInput(root, run, '解释全部样本不等于穷尽全部解。', 'keep', 'coverage-need', '--need',
-    '--summary', '验收检查是否漏掉某类解', '--when', 'wrapping-up', '--not-on', '演示', '--not-when', 'revisit-file');
+    '--summary', '验收检查是否漏掉某类解', '--when', 'edited-cleanly', '--not-on', '演示', '--not-when', 'revisit-file');
   const shown = await cli(root, run, 'show', 'coverage-need@1');
-  assert.deepEqual(shown.card.when, ['wrapping-up']);
+  assert.deepEqual(shown.card.when, ['edited-cleanly']);
   assert.deepEqual(shown.card.not_on, ['演示']);
   assert.deepEqual(shown.card.not_when, ['revisit-file']);
   const find = async (...args) => (await cli(root, run, 'find', ...args)).matches;
   assert.deepEqual(await find('看看这次改动', '--auto'), []);
-  assert.equal((await find('--auto', '--when', 'wrapping-up'))[0].ref, 'coverage-need@1');
-  assert.equal((await find('看看这次改动', '--auto', '--when', 'wrapping-up'))[0].ref, 'coverage-need@1');
-  assert.deepEqual(await find('请演示怎么用', '--auto', '--when', 'wrapping-up'), []);
-  assert.deepEqual((await find('请演示怎么用', '--when', 'wrapping-up'))[0].suppressedBy, ['演示']);
+  await assert.rejects(find('--auto', '--when', 'wrapping-up'), /--when expects/);
+  assert.equal((await find('--auto', '--when', 'edited-cleanly'))[0].ref, 'coverage-need@1');
+  assert.equal((await find('看看这次改动', '--auto', '--when', 'edited-cleanly'))[0].ref, 'coverage-need@1');
+  assert.deepEqual(await find('请演示怎么用', '--auto', '--when', 'edited-cleanly'), []);
+  assert.deepEqual((await find('请演示怎么用', '--when', 'edited-cleanly'))[0].suppressedBy, ['演示']);
   await assert.rejects(cli(root, run, 'find', 'x', '--when', 'bored'), /--when expects/);
   const next = await cli(root, run, 'new', 'coverage-need', '--from', 'coverage-need@1', '--clear', 'when', '--clear', 'not_on');
   assert.deepEqual(next.card.when, []);
@@ -314,18 +317,19 @@ test('usage metadata records only hint and read events and refuses linked logs',
   const run = join(repo, 'skills/reactrell/run.mjs');
   assert.deepEqual(await cli(root, run, 'usage'), { events: 0, unreadable: 0, refs: [] });
   recordUsageSync(root, { event: 'hint', ref: 'a@1', nearby: true, secret: 'never stored' });
-  await recordUsage(root, { event: 'read', ref: 'a@1', text: 'never stored either' });
-  await recordUsage(root, { event: 'hint', ref: 'a@1' });
+  recordUsageSync(root, { event: 'read', ref: 'a@1', text: 'never stored either' });
+  recordUsageSync(root, { event: 'hint', ref: 'a@1' });
   const log = await readFile(join(root, '.actrell/usage.jsonl'), 'utf8');
   assert.doesNotMatch(log, /never stored|secret/);
   assert.deepEqual(await cli(root, run, 'usage'), { events: 3, unreadable: 0,
     refs: [{ ref: 'a@1', hints: 2, nearby: 1, reads: 1 }] });
-  await assert.rejects(recordUsage(root, { event: 'save', ref: 'a@1' }), /hint or read/);
-  await assert.rejects(recordUsage(root, { event: 'hint', ref: 'A@1' }), /Expected/);
+  assert.throws(() => recordUsageSync(root, { event: 'save', ref: 'a@1' }), /hint or read/);
+  assert.throws(() => recordUsageSync(root, { event: 'hint', ref: 'A@1' }), /Expected/);
   assert.equal((await usageSummary(root)).refs.length, 1);
   const alternate = await project(t);
   await mkdir(join(alternate, 'real'));
   await symlink(join(alternate, 'real'), join(alternate, '.actrell'), 'dir');
   assert.throws(() => recordUsageSync(alternate, { event: 'hint', ref: 'a@1' }), /not a link/);
-  await assert.rejects(recordUsage(alternate, { event: 'hint', ref: 'a@1' }), /not a link/);
+  await link(join(root, '.actrell/usage.jsonl'), join(root, 'linked-log'));
+  assert.throws(() => recordUsageSync(root, { event: 'hint', ref: 'a@1' }), /linked or non-regular/);
 });

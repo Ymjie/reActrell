@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Compare recall and no-index results by verified delivery, tokens, and model rounds."""
+"""Compare original and localized cards by verified delivery, tokens, and model rounds."""
 import argparse
 import json
 from pathlib import Path
 
-CONTROL, RECALL = 'original', 'auto_recall'
+CONTROL, TREATMENT = 'original', 'localized'
 PAIR_FIELDS = ('case', 'n', 'model', 'manifest', 'hidden', 'timeout', 'sheet_only')
 
 
@@ -29,7 +29,7 @@ def compare(rows):
     groups = {}
     for row in rows:
         arm = row['arm']
-        if arm not in (CONTROL, RECALL):
+        if arm not in (CONTROL, TREATMENT):
             continue
         key = tuple(row.get(field, False) if field == 'sheet_only' else row[field] for field in PAIR_FIELDS)
         slots = groups.setdefault(key, {})
@@ -37,20 +37,20 @@ def compare(rows):
             raise ValueError(f'duplicate {arm} for {key}; compare one batch or complementary result files')
         slots[arm] = row
     for key, slots in sorted(groups.items()):
-        control, recall = slots.get(CONTROL, {}), slots.get(RECALL, {})
+        control, treatment = slots.get(CONTROL, {}), slots.get(TREATMENT, {})
         row = dict(zip(PAIR_FIELDS, key))
-        both_pass = control.get('status') == recall.get('status') == 'pass'
-        for arm, run in ((CONTROL, control), (RECALL, recall)):
+        both_pass = control.get('status') == treatment.get('status') == 'pass'
+        for arm, run in ((CONTROL, control), (TREATMENT, treatment)):
             row[arm] = {field: run.get(field) for field in
                         ('status', 'artifact_status', 'tokens', 'turns', 'token_turns', 'token_breakdown')}
             row[arm]['token_accounting'] = accounting(run)
         if both_pass:
-            if all(type(run.get('turns')) is int for run in (control, recall)):
-                row['round_delta'] = recall['turns'] - control['turns']
-            if all(map(complete_tokens, (control, recall))):
-                row['token_delta'] = recall['tokens'] - control['tokens']
+            if all(type(run.get('turns')) is int for run in (control, treatment)):
+                row['round_delta'] = treatment['turns'] - control['turns']
+            if all(map(complete_tokens, (control, treatment))):
+                row['token_delta'] = treatment['tokens'] - control['tokens']
                 row['token_delta_percent'] = round(100 * row['token_delta'] / control['tokens'], 2)
-                before, after = (run.get('token_breakdown') or {} for run in (control, recall))
+                before, after = (run.get('token_breakdown') or {} for run in (control, treatment))
                 split = {field: after[field] - before[field]
                          for field in ('input', 'output', 'cacheRead', 'cacheWrite')
                          if type(before.get(field)) is int and type(after.get(field)) is int}
