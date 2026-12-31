@@ -209,7 +209,7 @@ export default function reactrell(pi: ExtensionAPI) {
           if (heading) {
             const keys = taskKeys(heading);
             for (const key of keys) if (run.keys.size < 48) run.keys.add(key);
-            await fallback(run, keys);
+            await fallback(run, run.keys);
             if (project !== run) return;
           }
         }
