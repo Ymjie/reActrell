@@ -34,11 +34,13 @@ function mergeHooks(existing, root, host, events) {
 
 const HOSTS = {
   codex: {
+    // Codex reads project hooks only from <project>/.codex/hooks.json, and the file must be
+    // wrapped: { "hooks": { "UserPromptSubmit": [...] } }. A flat event map is rejected as
+    // "unknown field". Events inside use PascalCase names.
     config: '.codex/hooks.json',
     events: ['UserPromptSubmit', 'PostToolUse'],
-    // Codex stores hooks at the top level of hooks.json.
-    read: data => data,
-    write: (data, hooks) => ({ ...data, ...hooks }),
+    read: data => data.hooks ?? {},
+    write: (data, hooks) => ({ ...data, hooks }),
   },
   claude: {
     config: '.claude/settings.json',
@@ -48,8 +50,8 @@ const HOSTS = {
   },
 };
 
-async function readConfig(root, spec) {
-  const path = join(root, spec.config);
+async function readConfig(base, spec) {
+  const path = join(base, spec.config);
   const info = await stat(path);
   if (!info) return { path, raw: undefined, data: {} };
   requireThat(info.isFile(), `Refusing a linked or non-regular config: ${spec.config}`);
@@ -61,6 +63,10 @@ async function readConfig(root, spec) {
   return { path, raw, data };
 }
 
+function renderConfig(spec, data) {
+  return JSON.stringify(data, null, 2) + '\n';
+}
+
 async function writeConfig(root, spec, path, next, previous) {
   const backup = previous === undefined ? undefined : join(root, '.tmp', `${spec.config.replaceAll('/', '-')}.bak`);
   if (backup) {
@@ -69,7 +75,7 @@ async function writeConfig(root, spec, path, next, previous) {
     const current = await readFile(path, 'utf8');
     requireThat(current === previous, `Config changed during install: ${spec.config}`);
   }
-  const text = JSON.stringify(next, null, 2) + '\n';
+  const text = renderConfig(spec, next);
   const tmp = `${path}.reactrell-tmp`;
   try {
     await mkdir(dirname(path), { recursive: true });
@@ -86,7 +92,7 @@ async function writeConfig(root, spec, path, next, previous) {
 async function install() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
     pi: { type: 'boolean' }, codex: { type: 'boolean' }, claude: { type: 'boolean' }, help: { type: 'boolean' } } });
-  const usage = 'node install.mjs PROJECT [--pi] [--codex] [--claude]  (existing project directory; no global install)';
+  const usage = 'node install.mjs PROJECT [--pi] [--codex] [--claude]  (existing project directory)';
   if (values.help) return usage;
   requireThat(positionals.length === 1, usage);
   const root = await rootAt(positionals[0]);

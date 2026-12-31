@@ -43,9 +43,9 @@ function feedStdin(entry, input, ...args) {
 test('installer writes Codex hooks.json and Claude settings.json without touching unrelated keys', async t => {
   const { root } = await install(t, '--codex', '--claude');
   const codex = JSON.parse(await readFile(join(root, '.codex/hooks.json'), 'utf8'));
-  assert.deepEqual(Object.keys(codex).sort(), ['PostToolUse', 'UserPromptSubmit']);
-  assert.equal(codex.UserPromptSubmit.length, 1);
-  assert.ok(codex.UserPromptSubmit[0].hooks[0].command.startsWith(`node ${JSON.stringify(hookEntry(root))} codex`));
+  assert.deepEqual(Object.keys(codex.hooks).sort(), ['PostToolUse', 'UserPromptSubmit']);
+  assert.equal(codex.hooks.UserPromptSubmit.length, 1);
+  assert.ok(codex.hooks.UserPromptSubmit[0].hooks[0].command.startsWith(`node ${JSON.stringify(hookEntry(root))} codex`));
   const claude = JSON.parse(await readFile(join(root, '.claude/settings.json'), 'utf8'));
   assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']);
   assert.ok(claude.hooks.PostToolUse[0].hooks[0].command.endsWith(' claude'));
@@ -57,14 +57,14 @@ test('reinstalls leave config unchanged; existing hooks and unknown keys are pre
   const { root } = await install(t, '--codex');
   const path = join(root, '.codex/hooks.json');
   const existing = JSON.parse(await readFile(path, 'utf8'));
-  existing.SessionStart = [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }];
-  existing.custom = { keep: true };
+  existing.hooks.SessionStart = [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }];
+  existing.description = 'kept';
   await writeFile(path, JSON.stringify(existing));
   await exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 });
   const after = JSON.parse(await readFile(path, 'utf8'));
-  assert.deepEqual(after.SessionStart, existing.SessionStart);
-  assert.deepEqual(after.custom, existing.custom);
-  assert.equal(after.UserPromptSubmit.length, 1);
+  assert.deepEqual(after.hooks.SessionStart, existing.hooks.SessionStart);
+  assert.equal(after.description, 'kept');
+  assert.equal(after.hooks.UserPromptSubmit.length, 1);
 });
 
 test('installers refuse invalid config and divergent copies, and keep foreign hooks', async t => {
@@ -73,11 +73,11 @@ test('installers refuse invalid config and divergent copies, and keep foreign ho
   await writeFile(join(root, '.codex/hooks.json'), 'not json');
   await assert.rejects(exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 }), /Refusing unparseable/);
   const foreign = { matcher: '', hooks: [{ type: 'command', command: 'node /somewhere/else hook.mjs codex' }] };
-  await writeFile(join(root, '.codex/hooks.json'), JSON.stringify({ UserPromptSubmit: [foreign] }));
+  await writeFile(join(root, '.codex/hooks.json'), JSON.stringify({ hooks: { UserPromptSubmit: [foreign] } }));
   await exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 });
   const merged = JSON.parse(await readFile(join(root, '.codex/hooks.json'), 'utf8'));
-  assert.equal(merged.UserPromptSubmit.length, 2);
-  assert.deepEqual(merged.UserPromptSubmit[0], foreign);
+  assert.equal(merged.hooks.UserPromptSubmit.length, 2);
+  assert.deepEqual(merged.hooks.UserPromptSubmit[0], foreign);
   await rm(join(root, '.agents/skills/reactrell/SKILL.md'));
   await writeFile(join(root, '.agents/skills/reactrell/SKILL.md'), 'local edit');
   await assert.rejects(exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 }), /Won't overwrite/);

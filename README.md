@@ -35,7 +35,7 @@ node install.mjs /path/to/my-project --pi
 
 `--pi` 安装 Skill 和 Pi 1.12 项目扩展。不加标志则只安装 Skill 和随附 CLI，**不会启用事件提示**。从目标项目根目录启动 Pi，确认信任后，可用 `/reactrell` 查看项目积累。
 
-Codex CLI（`--codex`）和 Claude Code（`--claude`）集成仍在实验中。测试覆盖了模拟 hook 事件，尚未验证真实宿主的信任流程和上下文注入。详见[宿主集成说明](docs/hosts.md)。
+Codex CLI（`--codex`）和 Claude Code（`--claude`）集成的请求提交事件已在真实宿主 0.172.0 / 2.1.293 上验证，包括 `additionalContext` 注入。Codex 需要项目信任（`--trust`）。详见[宿主集成说明](docs/hosts.md)。
 
 ### 不启动模型，试一次匹配
 

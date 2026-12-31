@@ -7,10 +7,10 @@ reActrell 安装到一个已有的业务项目，不改全局配置、不改用�
 | 宿主 | 模式 | 安装标志 |
 | --- | --- | --- |
 | Pi 1.12 | 项目扩展，轮末合并工具提示 | `--pi` |
-| Codex CLI | 实验性项目 hook | `--codex` |
-| Claude Code | 实验性项目 hook | `--claude` |
+| Codex CLI | 项目 hook（`.codex/hooks.json`） | `--codex` |
+| Claude Code | 项目 hook（`.claude/settings.json`） | `--claude` |
 
-Codex CLI 和 Claude Code 尚未通过[真实宿主端到端验证](hosts.md)，建议只在可丢弃的测试项目中尝试。
+两者的请求提交事件已通过真实宿主验证，工具事件由离线回归覆盖，详见[宿主集成说明](hosts.md)。Codex 需要项目信任才会加载项目 hook（`codex exec --trust`），且 `hooks.json` 必须是 `{ "hooks": { ... } }` 包裹格式，安装器已处理。
 
 只装通用 Skill 时去掉全部标志。Skill 位于 `.agents/skills/reactrell/`，由支持 Agent Skills 的宿主自行发现。选择 `--claude` 时会向 `.claude/skills/reactrell/` 另放一份相同内容的副本供原生发现，不用软链接。
 
@@ -25,9 +25,9 @@ node install.mjs /path/to/business-project --pi
 安装器会：
 
 - 把 Skill 复制到项目的 `.agents/skills/reactrell/`；`--pi` 另安装 `.pi/extensions/reactrell/` 项目扩展。
-- 使用实验标志时写入对应项目 hook 配置。如已有配置，安装器会尝试在项目的 `.tmp/` 下备份原文件。请先自行备份并检查差异；当前不保证多宿主配置作为一个事务共同恢复。
+- 使用宿主标志时写入对应项目 hook 配置：Codex 写 `.codex/hooks.json`（`{ "hooks": {...} }` 包裹格式），Claude 写 `.claude/settings.json`。如已有配置，安装器会先在项目的 `.tmp/` 下备份原文件。请先自行备份并检查差异；当前不保证多宿主配置作为一个事务共同恢复。
 
-**请从业务项目根启动宿主。** Codex 与 Claude 的 hook 以工作目录定位项目根；没有根变量时只支持项目根启动。首次启动后按宿主正常流程确认信任该项目的配置。
+**请从业务项目根启动宿主。** Codex 与 Claude 的 hook 以工作目录定位项目根；没有根变量时只支持项目根启动。Codex 还要求项目已被信任（`codex exec --trust`，或交互模式确认信任），否则项目 hook 不加载；hook 命令首次运行会提示确认信任。
 
 ## 验证安装
 
