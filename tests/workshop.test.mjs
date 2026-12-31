@@ -192,7 +192,7 @@ test('discard previews an exact stale draft and never removes its matching histo
   const run = join(repo, 'skills/reactrell/run.mjs');
   assert.equal((await cli(root, run, 'discard', stale.draft)).discarded, false);
   assert.equal(await readFile(join(root, stale.path, 'README.md'), 'utf8'), 'Unpublished work.');
-  await assert.rejects(cli(root, run, 'discard', 'example', '--yes'), /name@revision/);
+  await assert.rejects(cli(root, run, 'discard', 'example', '--yes'), /exact revision: discard example@N/);
   assert.equal((await cli(root, run, 'discard', stale.draft, '--yes')).discarded, true);
   await assert.rejects(readFile(join(root, stale.path, 'README.md')), { code: 'ENOENT' });
   assert.equal((await w.show(stale.draft)).active, false);

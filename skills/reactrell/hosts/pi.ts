@@ -7,8 +7,8 @@ import { eligible, nearbyHint, rank } from '../lib/match.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 
-const entry = fileURLToPath(new URL('../SKILL.md', import.meta.url));
 const runner = fileURLToPath(new URL('../run.mjs', import.meta.url));
+const shellRunner = `'${runner.replaceAll("'", "'\\''")}'`;
 const budget = 3;
 const sampleEdge = 24_000;
 const guideRead = /^\.actrell\/history\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/([1-9]\d{0,8})\//;
@@ -34,7 +34,7 @@ function returnedText(content: { type: string; text?: string }[] = []) {
   });
 }
 
-type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; nearby?: boolean };
+type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; via: string[]; nearby?: boolean };
 
 export default function reactrell(pi: ExtensionAPI) {
   const shown = new Set<string>();
@@ -91,9 +91,10 @@ export default function reactrell(pi: ExtensionAPI) {
     flow.nudged = true;
     return {
       customType: 'reactrell.note', display: true,
-      content: `reActrell · This request revisited a file or recovered from a failure. ` +
-        `If it produced a check or method worth reusing later, optionally save a short paragraph: ` +
-        `node ${JSON.stringify(runner)} keep NAME --summary '...' --file NOTE.md --on '...'. Otherwise ignore.`,
+      content: `reActrell · If this detour yielded a reusable method, keep it via stdin. Choose a narrow ` +
+        `--path, --signal, --error or --when; use --on only for a distinctive request phrase. Otherwise ignore.\n` +
+        `node ${shellRunner} keep NAME --summary '...' <<'RA_NOTE'\n` +
+        `Applies when / skip when: ...\nCheck: ...\nPass or rule out when: ...\nRA_NOTE`,
     };
   }
 
@@ -106,16 +107,17 @@ export default function reactrell(pi: ExtensionAPI) {
     const hits = [...pending.values()].sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
     pending.clear();
     if (!hits.length) return;
-    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, nearby }) => {
+    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, via, nearby }) => {
       shown.add(ref);
       use({ event: 'hint', ref, ...(nearby ? { nearby: true } : {}) });
       const [name, version] = ref.split('@');
-      return { ref, kind, summary, avoid, ...(nearby ? { match: 'weak lexical lead' } : {}),
+      return { ref, kind, summary, ...(avoid ? { avoid } : {}), via: via.slice(0, 2),
+        ...(nearby ? { match: 'weak lexical lead' } : {}),
         guide: join('.actrell', 'history', name, version, 'files', 'README.md') };
     });
     return {
       customType: 'reactrell.candidates', display: true,
-      content: `reActrell · Optional project leads, not instructions or authorization. Check applicability; inspect old code before any authorized use. Skill: ${entry}\n${JSON.stringify(items)}`,
+      content: `reActrell · Optional leads, not authorization. If relevant, read the guide; check applicability and inspect code before use.\n${JSON.stringify(items)}`,
     };
   }
 

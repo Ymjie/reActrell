@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { distinguish } from './lab.mjs';
 import { assess } from './lib/assess.mjs';
 import { bytes, canonicalProjectPath, requireThat, rootAt } from './lib/files.mjs';
-import { rank, SITUATIONS } from './lib/match.mjs';
+import { parseRef, rank, SITUATIONS } from './lib/match.mjs';
 import { usageSummary } from './lib/usage.mjs';
 import { Workshop } from './lib/workspace.mjs';
 
@@ -94,6 +94,10 @@ async function main([command, ...args]) {
     (v.path?.length || v.source !== undefined || v.error?.length || v.when?.length);
   requireThat(inputOnly || positionals.length === (param ? 1 : 0), `Usage: ${command} ${param ?? ''}. Try --help`);
   const [arg] = positionals;
+  if (param === 'name@revision' && !parseRef(arg).version) {
+    const note = command === 'publish' ? " --note 'evidence and limits'" : command === 'retire' ? " --note 'reason'" : '';
+    throw new Error(`Use the exact revision: ${command} ${arg}@N${note}. Replace N with the ${command === 'publish' ? 'draft' : 'revision'} number.`);
+  }
   const root = await rootAt(v.project ?? '.');
   const workshop = new Workshop(root);
   switch (command) {

@@ -27,6 +27,25 @@ function simpleName(value) {
   return name;
 }
 
+// Publishing advice only: no warnings in the card schema or matching path.
+function triggerWarnings(c) {
+  const warnings = [];
+  for (const [flag, triggers] of [['--on', c.on], ['--error', c.errors ?? []]]) {
+    for (const trigger of triggers) {
+      const value = trigger.normalize('NFKC').toLowerCase();
+      if (/^(?:[a-z0-9]{1,3}|error|test|tests|问题|修复)$/.test(value)) {
+        warnings.push(`${flag} ${JSON.stringify(trigger)} is broad; prefer a distinctive ${flag === '--on' ? 'phrase or a path/code anchor' : 'error signature'}.`);
+      }
+    }
+  }
+  return warnings;
+}
+
+function checkNote(note, example) {
+  requireThat(typeof note === 'string' && note.trim() && note.length <= 600,
+    `Add a nonempty --note (≤600 characters). For example: ${example}`);
+}
+
 function relatedTo(c, records) {
   const other = records.filter(r => r.active && r.card.kind !== c.kind);
   return rank(other, { text: [c.summary, ...c.on].join(' '), pathPatterns: c.paths,
@@ -152,8 +171,10 @@ export class Workshop {
     simpleName(name);
     requireThat(typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 16384,
       'Provide nonempty Markdown (up to 16 KiB) from a file or stdin');
-    requireThat(!(await this.versions(name)).length, `${name} exists. Use new --from to revise it.`);
-    requireThat(!(await directory(this.root, `${DRAFTS}/${name}/1`)), `Draft ${name}@1 exists. Edit and publish it instead.`);
+    requireThat(!(await this.versions(name)).length, `${name} exists. Use new ${name} --from ${name} to revise it.`);
+    requireThat(!(await directory(this.root, `${DRAFTS}/${name}/1`)),
+      `Draft ${name}@1 exists. Edit it, then run publish ${name}@1 --note 'evidence and limits'.`);
+    checkNote(note, `keep ${name} --summary 'what it does' --note 'evidence and limits' with the same stdin or --file input`);
     const c = card(metadata);
     const files = new Map([['README.md', Buffer.from(text)], ['card.json', Buffer.from(json(c))]]);
     await this.#checkReferences(c);
@@ -161,7 +182,6 @@ export class Workshop {
   }
 
   async #commit(name, version, note, { files, previous }) {
-    requireThat(typeof note === 'string' && note.trim() && note.length <= 600, 'Add a short --note about the evidence, limitation or reason (≤600 characters)');
     const ref = refOf(name, version);
     parseRef(ref, true);
     const latest = (await this.versions(name))[0] || 0;
@@ -179,6 +199,7 @@ export class Workshop {
 
   async publish(ref, note) {
     const { name, version } = parseRef(ref, true);
+    checkNote(note, `publish ${ref} --note 'evidence and limits'`);
     const { files, card: c } = await this.draft(ref);
     return this.#publish(name, version, files, c, note);
   }
@@ -187,12 +208,14 @@ export class Workshop {
     // Compute suggestions before committing so a failed lookup never masks a successful write.
     const { records, errors } = await this.catalog();
     const related = relatedTo(c, records.filter(r => parseRef(r.ref).name !== name));
+    const warnings = triggerWarnings(c);
     const result = await this.#commit(name, version, note, { files });
-    return { ...result, related, errors };
+    return { ...result, related, errors, ...(warnings.length ? { warnings } : {}) };
   }
 
   async retire(ref, note) {
     const { name, version } = parseRef(ref, true);
+    checkNote(note, `retire ${ref} --note 'why it no longer applies'`);
     const { record } = await this.snapshot(ref);
     requireThat(record.active, `Already retired: ${ref}`);
     return this.#commit(name, version + 1, note, { previous: record });

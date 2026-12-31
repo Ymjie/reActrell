@@ -42,7 +42,7 @@ test('installed keep publishes new text in one call, respects the input limit, a
   assert.match(method.note, /did not verify/);
   assert.equal(await readFile(join(root, method.path, 'README.md'), 'utf8'), guide);
   await assert.rejects(readFile(join(root, '.actrell/drafts/handoff/1/README.md')), { code: 'ENOENT' });
-  await assert.rejects(keep('Will not replace the method.', 'handoff'), /exists/);
+  await assert.rejects(keep('Will not replace the method.', 'handoff'), /new handoff --from handoff/);
   await cli(root, run, 'new', 'unfinished', '--summary', 'Already editing');
   await assert.rejects(keep('Will not replace a draft.', 'unfinished'), /Draft unfinished@1 exists/);
   await assert.rejects(keep('Missing reference.', 'unresolved', '--uses', 'unknown@1'), /No such revision/);
@@ -51,6 +51,29 @@ test('installed keep publishes new text in one call, respects the input limit, a
   const fromFile = await cliInput(root, run, 'not from stdin', 'keep', 'file-note', '--summary', 'From a file', '--file', 'draft note.md');
   assert.equal(await readFile(join(root, fromFile.path, 'README.md'), 'utf8'), guide);
   await assert.rejects(cli(root, run, 'keep', 'directory', '--summary', 'File required', '--file', '.'), /regular file/);
+});
+
+test('publishing warns about broad triggers without persisting warnings or disabling matches', async t => {
+  const { root, run } = await install(t);
+  const saved = await cliInput(root, run, 'Guide.', 'keep', 'broad', '--summary', 'Look up diagnostics',
+    '--on', 'BuG', '--on', '修复', '--on', 'DB', '--on', '复核', '--error', 'Error', '--error', 'RangeError: quota too small');
+  assert.equal(saved.warnings.length, 4);
+  for (const value of ['BuG', '修复', 'DB', 'Error']) {
+    assert.ok(saved.warnings.some(w => w.includes(JSON.stringify(value))));
+  }
+  const shown = await cli(root, run, 'show', saved.ref);
+  assert.equal(shown.warnings, undefined);
+  assert.deepEqual(shown.card.on, ['BuG', '修复', 'DB', '复核']);
+  assert.equal((await cli(root, run, 'find', '--auto', 'bug')).matches[0].ref, saved.ref);
+  const draft = await cli(root, run, 'new', 'verify', '--summary', 'Give a quick check', '--on', 'test');
+  await writeFile(join(root, draft.path, 'README.md'), 'Guide.');
+  await assert.rejects(cli(root, run, 'publish', 'verify'), /publish verify@N --note 'evidence and limits'/);
+  await assert.rejects(cli(root, run, 'publish', draft.draft), /publish verify@1 --note 'evidence and limits'/);
+  const published = await cli(root, run, 'publish', draft.draft, '--note', 'Checked.');
+  assert.match(published.warnings[0], /--on "test"/);
+  await assert.rejects(cli(root, run, 'retire', published.ref), /retire verify@1 --note 'why it no longer applies'/);
+  const narrow = await cliInput(root, run, 'Guide.', 'keep', 'narrow', '--summary', 'Check quota', '--error', 'quota too small');
+  assert.equal(narrow.warnings, undefined);
 });
 
 test('installed find searches diagnostic metadata and can simulate a failed Bash result without running a command', async t => {
@@ -130,7 +153,10 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   assert.equal(result.entries[0], boundary.entries[0]);
   assert.equal(result.entries[1].type, 'custom_message');
   assert.match(result.entries[1].content, /history-check@1/);
-  assert.match(result.entries[1].content, /intentional history dependence/);
+  const hintItems = message => JSON.parse(message.content.split('\n').at(-1));
+  assert.deepEqual(hintItems(result.entries[1])[0].via, ['cache.set(']);
+  assert.equal(hintItems(result.entries[1])[0].avoid, 'intentional history dependence');
+  assert.equal(hintItems(result.entries[1])[0].guide, '.actrell/history/history-check/1/files/README.md');
   assert.doesNotMatch(result.entries[1].content, /secretValue/);
   await hooks.tool_result({ toolName: 'read', input: { path: 'src/quote.js' } }, ctx);
   assert.equal(hooks.turn_end(boundary, ctx), undefined);
@@ -138,7 +164,7 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   start();
   await begin('让报价接口快一点');
   await hooks.tool_result({ toolName: 'read', input: { path: 'src/quote.js' } }, ctx);
-  assert.match(hooks.turn_end(boundary, ctx).entries[1].content, /history-check@1/);
+  assert.deepEqual(hintItems(hooks.turn_end(boundary, ctx).entries[1])[0].via, ['src/**/quote.js']);
 
   const diagnostic = await cliInput(root, run, 'Check when the cache is written.', 'keep', 'failure-check',
     '--summary', 'Review cache output', '--error', 'RangeError: quota too small');
@@ -161,6 +187,8 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   await hooks.tool_result(bash, ctx);
   const errorLead = hooks.turn_end(boundary, ctx);
   assert.match(errorLead?.entries[1]?.content ?? '', /failure-check@1/);
+  assert.deepEqual(hintItems(errorLead.entries[1])[0].via, ['RangeError: quota too small']);
+  assert.equal(Object.hasOwn(hintItems(errorLead.entries[1])[0], 'avoid'), false);
   assert.doesNotMatch(errorLead.entries[1].content, /history-check@1|private logs/);
   assert.equal(await begin('让报价接口快一点'), undefined);
   await hooks.tool_result({ ...bash, content: [], input: { command: 'RangeError: quota too small' },
@@ -265,11 +293,19 @@ test('Pi hooks use situations, negative triggers, a one-time save note and local
   await begin('调整路由');
   await hooks.tool_result(write, ctx);
   const edited = hooks.turn_end(boundary, ctx);
-  assert.match(edited?.entries[0]?.content ?? '', /coverage-need@1/);
+  assert.match(edited?.entries[0]?.content ?? '', /coverage-need@1.*"via":\["edited-cleanly"\]/);
   await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 2;' }] } }, ctx);
   const again = hooks.turn_end(boundary, ctx);
   assert.equal(again.entries[0].customType, 'reactrell.note');
-  assert.match(again.entries[0].content, /keep NAME/);
+  const note = again.entries[0].content;
+  assert.match(note, /--path, --signal, --error or --when/);
+  assert.doesNotMatch(note, /--file|NOTE\.md/);
+  const command = note.split('\n').slice(1).join('\n').replace('keep NAME', 'keep example');
+  assert.match(command, /<<'RA_NOTE'/);
+  const { stdout } = await exec('sh', ['-c', command], { cwd: root });
+  const kept = JSON.parse(stdout);
+  assert.match(await readFile(join(root, kept.path, 'README.md'), 'utf8'), /^Applies when \/ skip when:/);
+  await assert.rejects(readFile(join(root, 'NOTE.md')), { code: 'ENOENT' });
   await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 3;' }] } }, ctx);
   assert.equal(hooks.turn_end(boundary, ctx), undefined);
 
