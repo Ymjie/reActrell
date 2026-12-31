@@ -47,6 +47,40 @@ export function taskSheets(prompt) {
   return new Set(names.slice(0, 8).map(name => hash(name.replace(/^\.\//, ''))));
 }
 
+// A named Markdown brief can corroborate its title with an API from its spec.
+// This is transient evidence only; never index the body or read extra files.
+const callName = String.raw`([a-zA-Z_$][\w$]{3,47})\([ \t]*(?:[a-zA-Z_$][\w$]{0,47}(?:[ \t]*,[ \t]*[a-zA-Z_$][\w$]{0,47})*)?[ \t]*\)`;
+const inlineCall = new RegExp('(?<!`)`' + callName + '`(?!`)', 'g');
+const labelCall = new RegExp('(?<![\\w$])' + callName, 'g');
+const genericTopic = /^(?:about|after|also|before|between|during|every|into|more|over|same|some|than|through|when|where|which|while|without|would)$/;
+
+// Narrow plural folding, not stemming or semantic similarity.
+const singular = word => /[aius]s$/.test(word) ? word : word.replace(/s$/, '');
+const topical = word => !common.test(word) && !genericTopic.test(word);
+function topicWords(text) {
+  const words = text.normalize('NFKC').toLowerCase().match(/\b[a-z]{4,24}\b/g) ?? [];
+  return new Set(words.filter(topical).map(singular).filter(topical));
+}
+
+export function taskContract(heading, part) {
+  const words = topicWords(heading);
+  if (words.size < 2) return;
+  const names = new Set();
+  // Match calls inside inline code, not arbitrary prose or fenced examples.
+  const body = (part ?? '').slice(0, 4096).replace(/^\s*#[^\r\n]*/, '')
+    .split(/^[ \t]{0,3}(?:```|~~~)/m, 1)[0];
+  for (const [, name] of body.matchAll(inlineCall)) names.add(name);
+  if (names.size) return { words, names };
+}
+
+function sharesContract(card, { words, names }) {
+  const labels = [card.summary, ...card.on];
+  if (!labels.some(label => [...label.matchAll(labelCall)].some(([, name]) => names.has(name)))) return false;
+  const topics = topicWords(labels.map(label => label.replace(labelCall, ' ')).join(' '));
+  const apiWords = new Set([...names].map(name => singular(name.toLowerCase())));
+  return [...words].filter(word => topics.has(word) && !apiWords.has(word)).length >= 2;
+}
+
 // Only recognize a complete keep/publish receipt in already-returned Bash text.
 // A `show`, a list, an error, or a mention of a ref is not a publication.
 export function* publications(parts) {
@@ -74,8 +108,8 @@ export async function remember(workshop, ref, keys) {
 }
 
 // Rank only the caller's eligible, unmuted revisions. A tie is not evidence.
-export async function recall(root, records, keys) {
-  if (!keys.size || !records.length || process.env.REACTRELL_RECALL === '0') return;
+export async function recall(root, records, keys, contract) {
+  if ((!keys.size && !contract) || !records.length || process.env.REACTRELL_RECALL === '0') return;
   let index, indexed;
   try {
     index = await directory(root, INDEX);
@@ -90,11 +124,14 @@ export async function recall(root, records, keys) {
       const dir = await directory(index, ref);
       if (!dir) continue;
       const saved = JSON.parse(await bytes(join(dir, 'keys.json'), 4096));
-      if (!Array.isArray(saved) || saved.length > limit) continue;
-      const score = new Set(saved.filter(key => keys.has(key))).size;
+      if (!Array.isArray(saved) || !saved.length || saved.length > limit ||
+          !saved.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))) continue;
+      const overlap = new Set(saved.filter(key => keys.has(key))).size;
+      const corroborated = !overlap && contract && sharesContract(card, contract);
+      const score = overlap ? overlap + 1 : corroborated ? 1 : 0;
       if (!score || score < highest) continue;
       best = score === highest ? undefined : { ref, kind: card.kind, summary: card.summary, avoid: card.avoid,
-        score: 1, via: ['similar task wording'], origin: true };
+        score: 1, via: [corroborated ? 'shared task interface' : 'similar task wording'], origin: true };
       highest = score;
     } catch { /* missing or damaged optional index: don't affect normal matching */ }
   }

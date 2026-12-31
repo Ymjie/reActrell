@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalProjectPath, rootAt } from '../lib/files.mjs';
 import { eligible, nearbyHint, rank } from '../lib/match.mjs';
-import { publications, recall, remember, taskHeading, taskKeys, taskSheets } from '../lib/recall.mjs';
+import { publications, recall, remember, taskContract, taskHeading, taskKeys, taskSheets } from '../lib/recall.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 
@@ -35,7 +35,7 @@ function returnedText(content: { type: string; text?: string }[] = []) {
   });
 }
 
-type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; nearby?: boolean; origin?: boolean };
+type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; via: string[]; nearby?: boolean; origin?: boolean };
 
 export default function reactrell(pi: ExtensionAPI) {
   const shown = new Set<string>();
@@ -85,9 +85,9 @@ export default function reactrell(pi: ExtensionAPI) {
     }
   }
 
-  async function fallback(run: NonNullable<typeof project>, keys: Set<string>) {
-    if (!keys.size || pending.size || shown.size) return;
-    const hit = await recall(run.root, eligible(catalog, '', situations()), keys);
+  async function fallback(run: NonNullable<typeof project>, keys: Set<string>, contract?: ReturnType<typeof taskContract>) {
+    if ((!keys.size && !contract) || pending.size || shown.size) return;
+    const hit = await recall(run.root, eligible(catalog, '', situations()), keys, contract);
     if (hit && project === run && !pending.size && !shown.size && !opened.has(hit.ref)) pending.set(hit.ref, hit);
   }
 
@@ -113,12 +113,12 @@ export default function reactrell(pi: ExtensionAPI) {
       .sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
     pending.clear();
     if (!hits.length) return;
-    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, nearby, origin }) => {
+    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, via, nearby, origin }) => {
       shown.add(ref);
       use({ event: 'hint', ref, ...(nearby ? { nearby: true } : {}) });
       const [name, version] = ref.split('@');
       return { ref, kind, summary, avoid, ...(nearby ? { match: 'weak lexical lead' } : {}),
-        ...(origin ? { match: 'weak lead: similar task wording' } : {}),
+        ...(origin ? { match: `weak lead: ${via[0]}` } : {}),
         guide: join('.actrell', 'history', name, version, 'files', 'README.md') };
     });
     const header = hits[0].origin
@@ -217,7 +217,8 @@ export default function reactrell(pi: ExtensionAPI) {
           if (heading) {
             const keys = taskKeys(heading);
             for (const key of keys) if (run.keys.size < 48) run.keys.add(key);
-            await fallback(run, run.keys);
+            const contract = process.env.REACTRELL_INTERFACE_RECALL === '1' ? taskContract(heading, source[0]) : undefined;
+            await fallback(run, run.keys, contract);
             if (project !== run) return;
           }
         }

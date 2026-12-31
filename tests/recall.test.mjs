@@ -100,6 +100,69 @@ test('task-sheet fallback does not re-suggest an already opened guide, even in t
   }
 });
 
+test('opt-in task interface fallback requires both two title terms and the same inline API', async t => {
+  const flag = 'REACTRELL_INTERFACE_RECALL';
+  const previous = process.env[flag];
+  t.after(() => {
+    if (previous === undefined) delete process.env[flag];
+    else process.env[flag] = previous;
+  });
+  delete process.env[flag];
+  const { root, run, session, keep } = await install(t);
+  const maker = session();
+  await maker.begin('Missed refresh in asynchronous stores');
+  const saved = await keep('guard-writes', '--on', 'retry synchronization', '--not-on', 'read only',
+    '--avoid', 'When results are intentionally shared', '--summary', 'Guard refresh writes in memoized reports across invalidate()');
+  await maker.tool('bash', JSON.stringify(saved));
+  await keep('not-indexed', '--summary', 'Memoized report validation after invalidate()');
+  const next = session();
+  const brief = '# Refresh memoized reports\nThe method `invalidate(key)` clears the prior result.';
+  assert.equal(await next.begin(sheetPrompt), undefined);
+  await next.tool('read', brief, { path: 'task.md' });
+  assert.equal(next.end(), undefined);
+  process.env[flag] = '1';
+  for (const [prompt, path, body, offset = 1] of [
+    [sheetPrompt, 'unrelated.md', brief],
+    [sheetPrompt, 'task.md', brief, 2],
+    [sheetPrompt, 'task.md', brief.replace('`invalidate(key)`', '`purge(key)`')],
+    [sheetPrompt, 'task.md', brief.replace('`invalidate(key)`', '`Invalidate(key)`')],
+    [sheetPrompt, 'task.md', brief.replace('The method', ' '.repeat(4096))],
+    [sheetPrompt, 'task.md', brief.replace('memoized reports', 'marketing pages')],
+    [sheetPrompt, 'task.md', brief.replace('memoized', 'digital').replace('Refresh', 'View')],
+    [sheetPrompt, 'task.md', brief.replace('`invalidate(key)`', 'invalidate(key)')],
+    [sheetPrompt, 'task.md', '# Memoized reports\n```js\nconst note = "`invalidate(key)`";\n```'],
+    ['Read task.md (read only).', 'task.md', brief],
+  ]) {
+    assert.equal(await next.begin(prompt), undefined);
+    await next.tool('read', body, { path, offset });
+    assert.equal(next.end(), undefined, `${prompt} ${path} ${body}`);
+  }
+  async function task() {
+    assert.equal(await next.begin(sheetPrompt), undefined);
+    await next.tool('read', brief, { path: 'task.md' });
+    return next.end();
+  }
+  const result = await task();
+  assert.match(result.entries[0].content, /guard-writes@1.*shared task interface/);
+  assert.doesNotMatch(result.entries[0].content, /clears the prior result|not-indexed/);
+  await cli(root, run, 'mute', saved.ref);
+  assert.equal(await task(), undefined);
+  await cli(root, run, 'unmute', saved.ref);
+  const competing = await keep('competing-interface', '--summary', 'Refresh memoized reports and invalidate()');
+  await maker.tool('bash', JSON.stringify(competing));
+  assert.equal(await task(), undefined);
+  await cli(root, run, 'mute', competing.ref);
+  await maker.begin('Memoized reports');
+  const direct = await keep('new-phrase', '--summary', 'A wording match');
+  await maker.tool('bash', JSON.stringify(direct));
+  const preferred = await task();
+  assert.match(preferred.entries[0].content, /new-phrase@1.*similar task wording/);
+  assert.doesNotMatch(preferred.entries[0].content, /guard-writes/);
+  await cli(root, run, 'mute', direct.ref);
+  await writeFile(join(root, '.actrell/recall', saved.ref, 'keys.json'), '["not a fingerprint"]');
+  assert.equal(await task(), undefined);
+});
+
 test('publish learns independently of the language of the guide, respecting exclusions, revisions and ties', async t => {
   const { root, run, session, find, keep } = await install(t);
   const first = session();
