@@ -4,8 +4,8 @@
   "description": "A project-local workshop for agents to invent, revise and rediscover ways of solving problems.",
   "type": "module",
   "engines": { "node": ">=22.19.0" },
-  "files": ["skills/reactrell", "examples/request-history", "install.mjs", "README.md"],
-  "keywords": ["pi-package", "agent-skills"],
+  "files": ["skills/reactrell", "examples/request-history", "docs", "assets", "install.mjs", "README.md", "LICENSE"],
+  "keywords": ["pi-package", "agent-skills", "ai-agent", "llm", "coding-agent"],
   "pi": {
     "extensions": ["./skills/reactrell/hosts/pi.ts"],
     "skills": ["./skills/reactrell"]

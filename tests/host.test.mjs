@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { exec, project, repo, cliInput } from './util.mjs';
+
+const installer = join(repo, 'install.mjs');
+const hookEntry = root => join(root, '.agents/skills/reactrell/hosts/hook.mjs');
+const runnerEntry = root => join(root, '.agents/skills/reactrell/run.mjs');
+
+async function install(t, ...flags) {
+  const root = await project(t);
+  const { stdout } = await exec(process.execPath, [installer, root, ...flags], { cwd: repo, timeout: 30000 });
+  return { root, result: JSON.parse(stdout) };
+}
+
+async function hook(root, host, payload, { cwd = root, env = {} } = {}) {
+  const { stdout } = await exec(process.execPath, [hookEntry(root), host], {
+    cwd, env: { ...env }, timeout: 15000,
+  }).catch(error => ({ stdout: error.stdout ?? '' }));
+  return stdout.trim();
+}
+
+async function feed(root, host, input, { cwd, env } = {}) {
+  const call = exec(process.execPath, [hookEntry(root), host], { cwd: cwd ?? root, timeout: 15000, env: env ? { ...env } : undefined });
+  call.child.stdin.on('error', () => {});
+  call.child.stdin.end(input);
+  const { stdout } = await call;
+  return stdout.trim();
+}
+
+const parse = out => JSON.parse(out).hookSpecificOutput?.additionalContext;
+const keep = (root, name, extra, text = 'Guide with an explicit precondition.') => feedStdin(runnerEntry(root), text, 'keep', name, ...extra);
+
+function feedStdin(entry, input, ...args) {
+  return exec(process.execPath, [entry, ...args], { cwd: process.cwd(), timeout: 15000 }).then(async ({ stdout }) => {
+    return JSON.parse(stdout);
+  }).catch(async error => {
+    throw error;
+  });
+}
+
+test('installer writes Codex hooks.json and Claude settings.json without touching unrelated keys', async t => {
+  const { root } = await install(t, '--codex', '--claude');
+  const codex = JSON.parse(await readFile(join(root, '.codex/hooks.json'), 'utf8'));
+  assert.deepEqual(Object.keys(codex).sort(), ['PostToolUse', 'UserPromptSubmit']);
+  assert.equal(codex.UserPromptSubmit.length, 1);
+  assert.ok(codex.UserPromptSubmit[0].hooks[0].command.startsWith(`node ${JSON.stringify(hookEntry(root))} codex`));
+  const claude = JSON.parse(await readFile(join(root, '.claude/settings.json'), 'utf8'));
+  assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']);
+  assert.ok(claude.hooks.PostToolUse[0].hooks[0].command.endsWith(' claude'));
+  assert.equal(await readFile(join(root, '.claude/skills/reactrell/SKILL.md'), 'utf8'),
+    await readFile(join(root, '.agents/skills/reactrell/SKILL.md'), 'utf8'));
+});
+
+test('reinstalls leave config unchanged; existing hooks and unknown keys are preserved', async t => {
+  const { root } = await install(t, '--codex');
+  const path = join(root, '.codex/hooks.json');
+  const existing = JSON.parse(await readFile(path, 'utf8'));
+  existing.SessionStart = [{ matcher: '', hooks: [{ type: 'command', command: 'echo hi' }] }];
+  existing.custom = { keep: true };
+  await writeFile(path, JSON.stringify(existing));
+  await exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 });
+  const after = JSON.parse(await readFile(path, 'utf8'));
+  assert.deepEqual(after.SessionStart, existing.SessionStart);
+  assert.deepEqual(after.custom, existing.custom);
+  assert.equal(after.UserPromptSubmit.length, 1);
+});
+
+test('installers refuse invalid config and divergent copies, and keep foreign hooks', async t => {
+  const root = await project(t);
+  await mkdir(join(root, '.codex'), { recursive: true });
+  await writeFile(join(root, '.codex/hooks.json'), 'not json');
+  await assert.rejects(exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 }), /Refusing unparseable/);
+  const foreign = { matcher: '', hooks: [{ type: 'command', command: 'node /somewhere/else hook.mjs codex' }] };
+  await writeFile(join(root, '.codex/hooks.json'), JSON.stringify({ UserPromptSubmit: [foreign] }));
+  await exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 });
+  const merged = JSON.parse(await readFile(join(root, '.codex/hooks.json'), 'utf8'));
+  assert.equal(merged.UserPromptSubmit.length, 2);
+  assert.deepEqual(merged.UserPromptSubmit[0], foreign);
+  await rm(join(root, '.agents/skills/reactrell/SKILL.md'));
+  await writeFile(join(root, '.agents/skills/reactrell/SKILL.md'), 'local edit');
+  await assert.rejects(exec(process.execPath, [installer, root, '--codex'], { cwd: repo, timeout: 30000 }), /Won't overwrite/);
+});
+
+test('hook entry stays silent on unknown hosts, malformed JSON, and foreign working directories', async t => {
+  const { root } = await install(t, '--claude');
+  assert.equal(await feed(root, 'claude', 'not json'), '');
+  assert.equal(await feed(root, 'unknown', '{}'), '');
+  assert.equal(await feed(root, 'claude', '{"hook_event_name":"SessionStart"}'), '');
+  const outside = await project(t);
+  assert.equal(await feed(root, 'claude', '{"hook_event_name":"UserPromptSubmit","prompt":"x"}', { cwd: outside }), '');
+});
+
+test('prompt and tool events surface methods through each host without executing anything', async t => {
+  const { root } = await install(t, '--codex', '--claude');
+  const marker = join(root, 'executed');
+  await cliInput(root, runnerEntry(root), 'Compare two request histories.', 'keep', 'history-check', '--summary', 'Compare request independence',
+    '--on', '缓存串值', '--signal', 'cache.set(', '--path', 'src/**/quote.js');
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+  for (const host of ['codex', 'claude']) {
+    const prompt = await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '请处理缓存串值', session_id: 's1', turn_id: 't1' }));
+    assert.match(parse(prompt), /history-check@1/);
+    const quiet = await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '让报价接口快一点', session_id: 's2', turn_id: 't1' }));
+    assert.equal(quiet, '');
+    const codexTool = { hook_event_name: 'PostToolUse', tool_name: 'apply_patch', tool_input: { path: 'src/quote.js', new_text: 'cache.set(key, value)' }, session_id: 's2', turn_id: 't1' };
+    const claudeTool = { hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: 'src/quote.js', content: 'cache.set(key, value)' }, session_id: 's2', turn_id: 't1' };
+    const tool = await feed(root, host, JSON.stringify(host === 'codex' ? codexTool : claudeTool));
+    assert.match(parse(tool), /history-check@1/);
+    assert.doesNotMatch(parse(tool), /secretValue|key, value/);
+    assert.equal((parse(tool).match(/history-check@1/g) ?? []).length, 1);
+  }
+  const usage = JSON.parse((await exec(process.execPath, [runnerEntry(root), 'usage'], { cwd: root, timeout: 15000 })).stdout);
+  assert.equal(usage.events, 4);
+  assert.equal(usage.refs[0].hints, 4);
+});
+
+test('failed shell output triggers error signatures only when failure is explicit', async t => {
+  const { root } = await install(t, '--codex', '--claude');
+  await cliInput(root, runnerEntry(root), 'Check quota failures.', 'keep', 'failure-check', '--summary', 'Review quota failures', '--error', 'RangeError: quota too small');
+  for (const host of ['codex', 'claude']) {
+    await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '让报价接口快一点', session_id: 's3', turn_id: 't1' }));
+    const codexFail = { hook_event_name: 'PostToolUse', tool_name: 'shell', tool_response: { success: false, output: 'RangeError: quota too small (private logs)' }, session_id: 's3', turn_id: 't1' };
+    const claudeFail = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: { is_error: true, stderr: 'RangeError: quota too small (private logs)' }, session_id: 's3', turn_id: 't1' };
+    const failed = await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail));
+    assert.match(parse(failed), /failure-check@1/);
+    const codexOk = { ...codexFail, tool_response: { output: 'RangeError: quota too small' } };
+    const claudeOk = { ...claudeFail, tool_response: { output: 'RangeError: quota too small' } };
+    assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexOk : claudeOk)), '');
+    const stateEvent = { hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'RangeError: quota too small', session_id: 's3', turn_id: 't1' };
+    assert.equal(await feed(root, host, JSON.stringify(stateEvent)), '');
+    assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail)), '');
+  }
+});
+
+test('state keys are isolated per host/session/request and never store plaintext', async t => {
+  const { root } = await install(t, '--codex', '--claude');
+  await cliInput(root, runnerEntry(root), 'Compare histories.', 'keep', 'history-check', '--summary', 'Compare request independence', '--on', '缓存串值', '--signal', 'cache.set(', '--path', 'src/**/quote.js');
+  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 'claude-session', turn_id: 'turn-a' }));
+  await feed(root, 'codex', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 'codex-session', turn_id: 'turn-a' }));
+  const dir = join(root, '.actrell/hook-state');
+  const names = await readdir(dir);
+  assert.equal(names.filter(name => name.endsWith('.json')).length, 2);
+  for (const name of names) {
+    const body = await readFile(join(dir, name), 'utf8');
+    assert.doesNotMatch(body, /缓存串值|claude-session|codex-session|turn-a/);
+  }
+});
+
+test('guide reads are recorded through hook events too', async t => {
+  const { root } = await install(t, '--claude');
+  const kept = await cliInput(root, runnerEntry(root), 'Guide.', 'keep', 'history-check', '--summary', 'Compare request independence', '--on', '缓存串值');
+  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 's', turn_id: 't' }));
+  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: `.actrell/history/history-check/1/files/README.md` }, session_id: 's', turn_id: 't' }));
+  const usage = JSON.parse((await exec(process.execPath, [runnerEntry(root), 'usage'], { cwd: root, timeout: 15000 })).stdout);
+  const ref = usage.refs.find(r => r.ref === kept.ref);
+  assert.equal(ref.hints, 1);
+  assert.equal(ref.reads, 1);
+});
