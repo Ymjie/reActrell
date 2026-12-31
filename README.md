@@ -6,6 +6,8 @@
 
 <p align="center">
   让正在解题的 Agent 发明检查和解法，并在后续工作中再次遇到它们。
+  <br/>
+  <em>A project-local workshop where coding agents invent checks and solutions, and meet them again in later work.</em>
 </p>
 
 <p align="center">
@@ -27,14 +29,14 @@
 需要 Node.js 22.19+，不需要 `npm install`。从本仓库安装到一个已有的业务项目：
 
 ```sh
-git clone https://github.com/<you>/reActrell.git
+git clone https://github.com/Ymjie/reActrell.git
 cd reActrell
 
-# 选择目标宿主（可组合）
-node install.mjs /path/to/my-project --pi          # Pi 1.12 扩展
+# Choose target hosts (composable)
+node install.mjs /path/to/my-project --pi          # Pi 1.12 extension
 node install.mjs /path/to/my-project --codex       # Codex CLI hooks
 node install.mjs /path/to/my-project --claude      # Claude Code hooks
-node install.mjs /path/to/my-project --pi --codex --claude  # 全部
+node install.mjs /path/to/my-project --pi --codex --claude  # all hosts
 ```
 
 从业务项目根启动宿主，按提示确认信任。
