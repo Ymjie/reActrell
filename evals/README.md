@@ -15,6 +15,9 @@ python3 -B evals/test_runner.py
 python3 -B evals/run_cases.py 09-label-batch,10-stock-stream baseline,reactrell,seeded 1
 python3 -B evals/run_transfer.py 12-posters baseline,reactrell,passive,seeded 1
 python3 -B evals/run_transfer.py 14-ticket-kiosk original,localized,baseline 1
+
+# 任务措辞召回：英文卡 + case 11 标题索引 vs 无索引。各 1 次，可调 RECALL_REPEATS。
+python3 -B evals/run_recall_eval.py
 ```
 
 `run_transfer.py` 和 `run_cases.py` 共用一个入口，前者无参数默认跑 09、10 的四组。默认隐藏验证器，`HIDE_VERIFIER=0` 可开放给模型自测，正式评分仍使用题库原件。`PI_TIMEOUT` 为每次 Pi 的秒数（默认 420），另给验证器 30 秒。脚本检查选中题目的冻结清单，不拷贝 `solution/`，也不把上次输出带入下一次。不同重复轮换组序。工作副本和逐次刷新的 `results.jsonl` 在 `.tmp/eval-runs/batch-*/`。只在可信环境运行：这里用 `--approve`，模型有普通终端权限，副本和提示不是文件系统沙箱；评分可能执行候选代码。
@@ -55,3 +58,16 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 - `original`：3 次模型返回 `error`，都没有提示，均无有效交付，不能比较原卡与中文卡的交付质量。
 
 完整样本来自 `batch-juvx8a66`，另两次原卡错误来自 `batch-1979t67y`、`batch-8gr4ex0a`。本轮最终冻结清单摘要为 `893455e3e11511c0f650ccdd21de6dd1be1a63b2d871bd8c99f6fc7a46972a3f`。以上结果发生在调整 Skill 保存指引之前，新指引能否让模型自行留下合适的本地语言线索仍需另测。
+
+## 任务措辞召回（11 → 14）
+
+`evals/run_recall_eval.py` 只比较两件事：同一张英文触发词卡片，有没有从 11 号任务标题留下的召回索引。
+
+| 组 | 卡片 | 索引 |
+|---|---|---|
+| `original` | `acceptance replay`、`catch fault` | 无 |
+| `auto_recall` | 同上，不追加中文 `--on` | 用 11 号标题「出发屏上线验收」预建 `.actrell/recall/` |
+
+索引由 `evals/build_recall_index.mjs` 按与 Pi 适配器相同的 `taskKeys` 生成，模拟同一次会话里 `keep` 成功回执后的写入，不改卡片、不改题目。14 号提示以「售票机上线验收」开头，与索引的唯一四字交集是「上线验收」。
+
+`hint` 只说明适配器发出了弱线索；`read_after_hint` 和 `guide_requested` 只说明随后读过指南。通过与否不能从一次运行推出正确率变化。`REACTRELL_RECALL=0` 可关闭这条链路后再对照。
