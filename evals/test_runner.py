@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import compare_usage
 import run_cases as runner
 
 
@@ -121,6 +122,40 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.saved_methods(dest, runner.REPLAY), {
             'new_records': ['gap@1', 'linked@1', 'other@1'], 'linked_methods': ['linked@1'], 'catalog_error': False})
         self.assertEqual(runner.saved_methods(dest, None)['linked_methods'], [])
+
+    def test_token_accounting_preserves_cache_breakdown_and_missing_usage(self):
+        def end(usage, stop='toolUse', role='assistant'):
+            return json.dumps(dict(type='message_end', message=dict(role=role, stopReason=stop, usage=usage)))
+        good = [end(dict(totalTokens=100, input=30, output=10, cacheRead=40, cacheWrite=20)),
+                end(dict(totalTokens=150, input=50, output=20, cacheRead=80, cacheWrite=0, reasoning=12), 'stop')]
+        self.assertEqual(runner.observations('', self.root)['tokens'], None)
+        full = runner.observations('\n'.join(good + [end(dict(totalTokens=999), role='user')]), self.root)
+        self.assertEqual((full['turns'], full['token_turns'], full['tokens']), (2, 2, 250))
+        self.assertEqual(full['token_breakdown'], dict(input=80, output=30, cacheRead=120, cacheWrite=20))
+        partial = runner.observations('\n'.join(good + [end(dict(totalTokens=0), 'error')]), self.root)
+        self.assertEqual((partial['turns'], partial['token_turns'], partial['tokens']), (3, 2, 250))
+        self.assertEqual(partial['token_breakdown'], dict.fromkeys(runner.TOKEN_FIELDS[1:]))
+
+    def test_compare_usage_only_compares_cost_of_equally_verified_deliveries(self):
+        shared = dict(case=runner.KIOSK, n=1, model='test', manifest='frozen', hidden=True, timeout=420)
+        control = dict(shared, arm='original', status='pass', turns=20, tokens=100, token_turns=20,
+                       token_breakdown=dict(input=30, output=50, cacheRead=20))
+        recall = dict(shared, arm='auto_recall', status='pass', turns=19, tokens=120, token_turns=19,
+                      token_breakdown=dict(input=20, output=30, cacheRead=70, cacheWrite=0))
+        pair, = compare_usage.compare([control, recall])
+        self.assertEqual((pair['round_delta'], pair['token_delta'], pair['token_delta_percent']), (-1, 20, 20.0))
+        self.assertEqual(pair['token_breakdown_delta'], dict(input=-10, output=-20, cacheRead=50))
+        for change in [dict(status='timeout', artifact_status='pass'), dict(status='pi_error'), dict(token_turns=18)]:
+            partial, = compare_usage.compare([control, dict(recall, **change)])
+            self.assertNotIn('token_delta', partial)
+            if 'status' in change:
+                self.assertNotIn('round_delta', partial)
+                self.assertEqual(partial['auto_recall']['token_accounting'], 'observed_only')
+        different = list(compare_usage.compare([control, dict(recall, sheet_only=True)]))
+        self.assertEqual(len(different), 2)
+        self.assertTrue(all('token_delta' not in row for row in different))
+        with self.assertRaises(ValueError):
+            list(compare_usage.compare([control, control]))
 
     def test_only_reads_after_the_seed_hint_count(self):
         folder = self.root / '.actrell'

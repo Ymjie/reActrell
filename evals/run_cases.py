@@ -26,6 +26,7 @@ FIXTURE = ROOT / 'evals/fixtures/board-method'
 KIOSK = '14-ticket-kiosk'
 PROMPT = ('Read task.md and deliver the requested change. Work only inside this project. '
           'Do not look for any external tests or answers. Report the result.')
+TOKEN_FIELDS = ('totalTokens', 'input', 'output', 'cacheRead', 'cacheWrite')
 
 
 def prepare(source, dest, arm, hidden=True):
@@ -111,7 +112,9 @@ def run(cmd, cwd, seconds, env):
 def observations(stream, dest, seed=SEED):
     # Never store the raw model stream or tool payloads. Distinguish a guide read from
     # an unrelated record read, and a read before the hint from one after it.
-    tokens, turns, reads = 0, 0, set()
+    totals = dict.fromkeys(TOKEN_FIELDS, 0)
+    reported = dict.fromkeys(TOKEN_FIELDS, 0)
+    turns, reads = 0, set()
     last_stop, error_type = None, None
     for line in stream.split('\n'):
         if not line.strip():
@@ -120,7 +123,15 @@ def observations(stream, dest, seed=SEED):
         msg = event.get('message', {})
         if event['type'] == 'message_end' and msg.get('role') == 'assistant':
             turns += 1
-            tokens += msg.get('usage', {}).get('totalTokens', 0)
+            usage = msg.get('usage') or {}
+            total = usage.get('totalTokens')
+            # Zero-filled error events don't establish a measured zero-cost request.
+            if type(total) is int and total > 0:
+                for field in TOKEN_FIELDS:
+                    value = usage.get(field)
+                    if type(value) is int and value >= 0:
+                        totals[field] += value
+                        reported[field] += 1
             last_stop = msg.get('stopReason')
             if last_stop == 'error':
                 # Only retain an error category, never provider payloads or request headers.
@@ -141,7 +152,11 @@ def observations(stream, dest, seed=SEED):
                 after |= hinted and event['event'] == 'read'
     name, revision = seed.split('@')
     guide = dest / '.actrell/history' / name / revision / 'files/README.md'
-    return dict(turns=turns, tokens=tokens, stop=last_stop, error_type=error_type if last_stop == 'error' else None,
+    return dict(turns=turns, tokens=totals['totalTokens'] if reported['totalTokens'] else None,
+                token_turns=reported['totalTokens'],
+                token_breakdown={field: totals[field] if turns and reported[field] == turns else None
+                                 for field in TOKEN_FIELDS[1:]},
+                stop=last_stop, error_type=error_type if last_stop == 'error' else None,
                 hint=hinted, method_read=method_read, read_after_hint=after, guide_requested=guide.resolve() in reads,
                 skill_requested=(dest / '.agents/skills/reactrell/SKILL.md').resolve() in reads)
 
@@ -265,7 +280,9 @@ def main(default_cases=None, default_arms=None, default_repeats=1):
                                model=f'{PROVIDER}/{MODEL}', manifest=manifest, sheet_only=args.sheet_only)
                     row.update(attempt(CASES / case, dest, arm, hidden, timeout, sheet_only=args.sheet_only))
                     print(json.dumps(row, ensure_ascii=False), file=results, flush=True)
-                    print(case, arm, n + 1, row['status'], row['seconds'],
+                    tokens, turns, counted = (row.get(key) for key in ('tokens', 'turns', 'token_turns'))
+                    usage = tokens if counted == turns else f'{tokens} ({counted}/{turns} turns reported)'
+                    print(case, arm, n + 1, row['status'], 'tokens:', usage, 'rounds:', turns,
                           'hint:', row.get('hint', '—'), 'read_after_hint:', row.get('read_after_hint', '—'),
                           'guide_requested:', row.get('guide_requested', '—'),
                           'linked_methods:', row.get('linked_methods', '—'),
