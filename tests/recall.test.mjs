@@ -50,8 +50,8 @@ test('11 → 14: unchanged English card, published under a Chinese task heading,
   const next = session();
   const result = await next.begin(heading);
   assert.match(result.message.content, /replay-acceptance-coverage@1.*similar task wording/);
-  assert.match(result.message.content, /Old assumptions.*requested format and location before optional refinements/);
-  assert.doesNotMatch(result.message.content, /出发屏|tape\.json|售票机/);
+  assert.match(result.message.content, /Check old assumptions.*valid deliverable before optional refinements/);
+  assert.doesNotMatch(result.message.content, /出发屏|tape\.json|售票机|Skill:/);
   assert.equal(result.continue, undefined);
   assert.equal((await find('换成售票机做上线验收'))[0].ref, receipt.ref);
   assert.equal(await next.begin('只修改售票机的 README'), undefined);
@@ -63,7 +63,7 @@ test('11 → 14: unchanged English card, published under a Chinese task heading,
   const afterRead = next.end();
   assert.equal(afterRead.continue, undefined);
   assert.match(afterRead.entries[0].content, /similar task wording/);
-  assert.match(afterRead.entries[0].content, /requested format and location before optional refinements/);
+  assert.match(afterRead.entries[0].content, /valid deliverable before optional refinements/);
   await next.tool('read', kiosk, { path: 'task.md' });
   assert.equal(next.end(), undefined);
   await cli(root, run, 'mute', receipt.ref);
@@ -72,6 +72,32 @@ test('11 → 14: unchanged English card, published under a Chinese task heading,
   await cli(root, run, 'unmute', receipt.ref);
   await cli(root, run, 'retire', receipt.ref, '--note', 'replaced');
   assert.equal(await session().begin(heading), undefined);
+});
+
+test('task-sheet fallback does not re-suggest an already opened guide, even in the same batch', async t => {
+  const { session, keep } = await install(t);
+  const source = session();
+  const heading = '# Quarterly inventory reconciliation\n';
+  await source.begin(sheetPrompt);
+  await source.tool('read', heading, { path: 'task.md' });
+  const receipt = await keep('reconcile');
+  await source.tool('bash', JSON.stringify(receipt));
+  const next = session();
+  const read = (path, offset = 1, error = false) => next.tool('read', heading, { path, offset }, error);
+  const guide = `${receipt.path}/README.md`;
+  for (const openFirst of [true, false]) {
+    assert.equal(await next.begin(sheetPrompt), undefined);
+    if (openFirst) await read(guide);
+    await read('task.md');
+    if (!openFirst) await read(guide);
+    assert.equal(next.end(), undefined);
+  }
+  for (const [path, offset, error] of [[`${receipt.path}/card.json`], [guide, 2], [guide, 1, true]]) {
+    assert.equal(await next.begin(sheetPrompt), undefined);
+    await read(path, offset, error);
+    await read('task.md');
+    assert.match(next.end().entries[0].content, /reconcile@1.*similar task wording/);
+  }
 });
 
 test('publish learns independently of the language of the guide, respecting exclusions, revisions and ties', async t => {
@@ -140,5 +166,5 @@ test('opt-out and corrupt indexes do not interfere with explicit triggers', asyn
   assert.equal(await host.begin('库存对账流程'), undefined);
   const explicit = (await host.begin('explicit')).message.content;
   assert.match(explicit, /sample@1/);
-  assert.doesNotMatch(explicit, /Old assumptions|optional refinements/);
+  assert.doesNotMatch(explicit, /old assumptions|optional refinements/);
 });

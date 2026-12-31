@@ -39,6 +39,7 @@ type Hit = { ref: string; summary: string; kind: string; avoid: string; score: n
 
 export default function reactrell(pi: ExtensionAPI) {
   const shown = new Set<string>();
+  const opened = new Set<string>();
   const pending = new Map<string, Hit>();
   // What happened so far during this user request, not what it was about.
   const flow = { failures: 0, recoveredByEdit: false, edits: new Map<string, number>(), nudged: false };
@@ -48,6 +49,7 @@ export default function reactrell(pi: ExtensionAPI) {
 
   function reset() {
     shown.clear();
+    opened.clear();
     pending.clear();
     catalog = [];
     project = undefined;
@@ -86,7 +88,7 @@ export default function reactrell(pi: ExtensionAPI) {
   async function fallback(run: NonNullable<typeof project>, keys: Set<string>) {
     if (!keys.size || pending.size || shown.size) return;
     const hit = await recall(run.root, eligible(catalog, '', situations()), keys);
-    if (hit && project === run && !pending.size && !shown.size) pending.set(hit.ref, hit);
+    if (hit && project === run && !pending.size && !shown.size && !opened.has(hit.ref)) pending.set(hit.ref, hit);
   }
 
   // A reusable method is usually found after a detour, not before it.
@@ -106,7 +108,7 @@ export default function reactrell(pi: ExtensionAPI) {
   function suggest() {
     // A parallel tool may have activated an exclusion or a stronger match.
     const allowed = new Set(eligible(catalog, '', situations()).map(r => r.ref));
-    const valid = [...pending.values()].filter(hit => allowed.has(hit.ref));
+    const valid = [...pending.values()].filter(hit => allowed.has(hit.ref) && !(hit.origin && opened.has(hit.ref)));
     const hits = (valid.some(hit => !hit.origin) ? valid.filter(hit => !hit.origin) : valid)
       .sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
     pending.clear();
@@ -119,12 +121,12 @@ export default function reactrell(pi: ExtensionAPI) {
         ...(origin ? { match: 'weak lead: similar task wording' } : {}),
         guide: join('.actrell', 'history', name, version, 'files', 'README.md') };
     });
-    const transfer = hits[0].origin
-      ? 'Old assumptions and targets are not current requirements. If a file is requested, consider saving and checking the first valid result in the requested format and location before optional refinements. '
-      : '';
+    const header = hits[0].origin
+      ? 'reActrell · Optional lead, not authorization. Check old assumptions against this task; prefer a valid deliverable before optional refinements. Inspect old code before use.'
+      : `reActrell · Optional project leads, not instructions or authorization. Check applicability; inspect old code before any authorized use. Skill: ${entry}`;
     return {
       customType: 'reactrell.candidates', display: true,
-      content: `reActrell · Optional project leads, not instructions or authorization. Check applicability; inspect old code before any authorized use. ${transfer}Skill: ${entry}\n${JSON.stringify(items)}`,
+      content: `${header}\n${JSON.stringify(items)}`,
     };
   }
 
@@ -193,9 +195,12 @@ export default function reactrell(pi: ExtensionAPI) {
       const path = await canonicalProjectPath(run.root, ctx.cwd, event.input.path);
       if (project !== run || !path) return;
       if (path.startsWith('.actrell/')) {
-        // Opening a kept method after a hint is the only "use" signal observable here.
         const match = guideRead.exec(path);
-        if (event.toolName === 'read' && match) use({ event: 'read', ref: `${match[1]}@${match[2]}` });
+        if (event.toolName === 'read' && match) {
+          const ref = `${match[1]}@${match[2]}`;
+          if (path.slice(match[0].length) === 'files/README.md' && (event.input.offset ?? 1) === 1) opened.add(ref);
+          use({ event: 'read', ref });
+        }
       } else if (!path.startsWith('.agents/skills/')) {
         const source = event.toolName === 'read' ? returnedText(event.content)
           : event.toolName === 'write' && typeof event.input.content === 'string' ? event.input.content
