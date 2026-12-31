@@ -9,7 +9,7 @@ npm test
 # 包含 Pi 1.12 离线 RPC 验证（需要本机已安装 Pi）
 REACTRELL_TEST_PI="$(command -v pi)" npm test
 
-# 评测（需要本机配置好模型和 Pi）
+# 评测脚本的离线回归（需 Python 3.10+）
 python3 -B evals/test_runner.py
 ```
 
@@ -61,7 +61,7 @@ reActrell/
 │   │   ├── match.mjs       # 匹配与排名
 │   │   ├── workspace.mjs   # Workshop 操作
 │   │   ├── usage.mjs       # 用量日志
-│   │   ├── hint.mjs        # 提示格式（Pi 与 hook 共用）
+│   │   ├── hint.mjs        # 实验性 hook 的提示格式
 │   │   └── hookstate.mjs   # hook 请求级状态（`.actrell/hook-state/`）
 │   └── references/
 │       ├── workshop.md     # workshop 命令完整参考
@@ -73,7 +73,7 @@ reActrell/
 
 ## 贡献说明
 
-- 提交前运行 `npm test` 确认 62 通过（1 个 Pi RPC 测试按需跳过）。
+- 提交前运行 `npm test`；Pi RPC 测试在未指定 Pi 路径时跳过。
 - `cases/` 冻结后不改；发现题目问题请在 issue 里记录，作为新题集引入。
 - 新增宿主支持须先用真实版本核实项目级 hook 协议，再写映射器与测试，不写基于猜测的配置。
 - `.actrell/` 不提交；`.tmp/` 已在 `.gitignore`。

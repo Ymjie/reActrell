@@ -1,10 +1,34 @@
-# reActrell (English)
+<p align="center">
+  <img src="assets/logo.svg" width="96" height="96" alt="reActrell logo"/>
+</p>
 
-> A project-local workshop where coding agents invent checks and solutions — and meet them again in later work.
+<h1 align="center">reActrell</h1>
 
-You keep asking for what you want, as usual. The model decides whether to try a new approach, verify it with ordinary tools, and what is worth keeping. No new agents, model APIs, databases, or fixed workflows.
+<p align="center">
+  Give coding agents a place to keep methods, not just answers.
+</p>
 
-**Hints are optional leads, not authorization, and not correctness claims.** The agent sees a short list of candidate methods with direct guide paths, and judges for itself whether to read them.
+<p align="center">
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%E2%89%A522.19-brightgreen?logo=node.js&logoColor=white" alt="Node ≥22.19"/></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/zero_dependencies-blue" alt="zero dependencies"/></a>
+  <a href="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml"><img src="https://github.com/Ymjie/reActrell/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+</p>
+
+<p align="center">English · <a href="README.md">简体中文</a></p>
+
+---
+
+## Design philosophy
+
+**After a task is done, can a project keep a better way to solve problems, not just one more result?** reActrell starts with the idea that what matters is not only what worked last time, but how we knew it worked and when it should not be used again.
+
+- **Keep the method, not the transcript.** A detour can expose a blind spot; a counterexample can overturn an assumption; a small check can outlive the bug that inspired it. Save the method with its evidence and limits. New evidence can justify a revision or retirement.
+- **Recall only when there is a reason.** A request phrase, a code signal, or a situation the host can observe can surface a few relevant leads. The user need not use the same wording again. Without a reliable cue, stay quiet.
+- **Inherit the check, not the conclusion.** A hint is an entry point, not an instruction or authorization. Two agents can verify independently and still agree on the wrong answer if they share a false premise. What is worth reusing is the check that exposes that blind spot, not yesterday’s answer.
+
+Users keep asking for what they need. Agents use their existing tools to invent, test, or abandon approaches. reActrell provides project-local storage, versioning, and discovery without adding model calls or prescribing a workflow. Receiving a hint is not evidence of a better outcome; see the [design retrospective](docs/design.md) and [evaluation notes](evals/README.md).
+
+---
 
 ## Quick start
 
@@ -14,11 +38,8 @@ Requires Node.js 22.19+. No `npm install` needed. Install into an existing proje
 git clone https://github.com/Ymjie/reActrell.git
 cd reActrell
 
-# Choose target hosts (composable)
-node install.mjs /path/to/my-project --pi          # Pi 1.12 extension
-node install.mjs /path/to/my-project --codex       # Codex CLI hooks
-node install.mjs /path/to/my-project --claude      # Claude Code hooks
-node install.mjs /path/to/my-project --pi --codex --claude  # all hosts
+node install.mjs /path/to/my-project --pi  # Pi project extension
+# Omit the host flag to copy only the generic Skill.
 ```
 
 Start the host from your project root and confirm trust when asked.
@@ -33,40 +54,46 @@ node "$RA" --help      # full command reference
 
 In Pi, `/reactrell` shows a summary of current methods and open needs.
 
-## How it works
+---
 
-Suppose the model just fixed a cache-bleed bug. It can save a reusable check — "the same request, run alone and after a prior request, should produce the same result" — together with its applicability conditions and a counter-example:
+## A complete example
+
+The model just fixed a cache-bleed bug. It saves a reusable check — "the same request, run alone and after a prior request, should produce the same result" — with its applicability conditions and a counter-example:
 
 ```sh
 node "$RA" keep request-history \
   --summary 'Check whether a request is silently changed by a prior request' \
-  --on '缓存串值' --signal 'cache.set(' --path 'src/**/cache*.js' \
+  --on 'cache bleed' --signal 'cache.set(' --path 'src/**/cache*.js' \
   --avoid 'not applicable when prior requests are meant to change the result' <<'EOF'
-Compare running the request alone against running it after a prior request. A difference
-is a lead worth investigating; agreement does not prove correctness.
+Compare running the request alone against running it after a prior request.
+A difference is a lead worth investigating; agreement does not prove correctness.
 EOF
 ```
 
-Later, the user only says "make the quote endpoint faster". While reading the relevant code, the agent hits the `cache.set(` signal, and before its next reasoning step it sees the entry point of that method:
+Later, the user says only “make the quote endpoint faster.” In Pi, if a structured file read returns code matching `cache.set(`, the agent can see a lead like this before its next reasoning step (excerpt):
 
 ```
 reActrell · Optional leads, not authorization. If relevant, read the guide; check applicability before use.
 [{"ref":"request-history@1","summary":"...","via":["cache.set("],"guide":".actrell/history/request-history/1/files/README.md"}]
 ```
 
-The agent decides for itself whether the quote endpoint should be request-history independent, then whether to read the guide and run the check.
+The agent decides for itself whether the quote endpoint should be history-independent, then whether to read the guide and run the check.
 
-**Triggers are not just topic matching.** A card can declare *situations* — a tool call failed in this request (`after-failure`), the same file was edited repeatedly (`revisit-file`), an edit succeeded with no failures so far (`edited-cleanly`) — plus negative conditions (`--not-on`, `--not-when`). Failed Bash results can match explicit error signatures (`--error`); successful shell output is always ignored.
+**Triggers are not just topic matching.** `--when` declares situational states: a tool call failed in this request (`after-failure`), the same file was edited more than once (`revisit-file`), an edit succeeded with no failures so far (`edited-cleanly`). Failed Bash results can match explicit error signatures (`--error`); successful shell output is always ignored. `--not-on` and `--not-when` are negative conditions that suppress automatic hints when matched.
 
-## Supported hosts
+---
 
-| Host | Flag | Verified | Hint timing |
-| --- | --- | --- | --- |
-| Pi | `--pi` | 1.12 | End of turn (after parallel tools settle) |
-| Codex CLI | `--codex` | 0.172.0 | Immediate, per event |
-| Claude Code | `--claude` | 2.1.293 | Immediate, per event |
+## Host integrations
 
-At most 3 distinct methods plus one optional save reminder per user request. See the [host capability matrix](docs/hosts.md).
+| Host | Flag | Verification status |
+| --- | --- | --- |
+| Pi 1.12 | `--pi` | Project extension covered by offline RPC and adapter tests |
+| Codex CLI | `--codex` | Experimental; tested with simulated hook events only |
+| Claude Code | `--claude` | Experimental; tested with simulated hook events only |
+
+Pi can show up to three distinct methods and one optional save reminder per request. Live host trust and context injection have not been verified for Codex CLI or Claude Code. See the [integration notes](docs/hosts.md).
+
+---
 
 ## Core concepts
 
@@ -78,9 +105,11 @@ At most 3 distinct methods plus one optional save reminder per user request. See
 | **published revision** | An immutable snapshot; `new --from NAME@N` derives a revised one |
 | **situation** | An observed state within the current request, independent of topic |
 
+---
+
 ## Documentation
 
-Most docs are currently written in Chinese; the CLI and skill references are in English.
+Most project guides are in Chinese; the workshop and Skill references are in English.
 
 | Doc | Contents |
 | --- | --- |
@@ -90,11 +119,12 @@ Most docs are currently written in Chinese; the CLI and skill references are in 
 | [docs/how-it-works.md](docs/how-it-works.md) | Triggering, version semantics, data boundaries |
 | [docs/development.md](docs/development.md) | Tests, layout, contributing |
 | [docs/design.md](docs/design.md) | Motivation and historical judgments |
+| [README.md](README.md) | Chinese README |
 | [skills/reactrell/references/workshop.md](skills/reactrell/references/workshop.md) | Complete workshop command reference |
-| [skills/reactrell/references/lab.md](skills/reactrell/references/lab.md) | lab.mjs interface notes |
 | [examples/request-history/README.md](examples/request-history/README.md) | Reusable request-history check example |
 | [evals/README.md](evals/README.md) | Evaluation commands and measured results |
-| [cases/README.md](cases/README.md) | Frozen acceptance case set |
+
+---
 
 ## Repository layout
 
@@ -115,13 +145,17 @@ reActrell/
 └── install.mjs                # installer
 ```
 
+---
+
 ## Development
 
 ```sh
-npm test                                        # 62 pass, 0 fail, 1 skipped (Pi RPC)
+npm test                                        # offline tests; no model calls
 REACTRELL_TEST_PI="$(command -v pi)" npm test   # includes the offline Pi RPC check
 ```
 
+---
+
 ## License
 
-MIT © reActrell contributors
+[MIT](LICENSE)
