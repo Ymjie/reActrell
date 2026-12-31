@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / 'cases'
 SCRATCH = ROOT / '.tmp' / 'eval-runs'
 PROVIDER, MODEL = 'magpie', 'icompify/qwen4-35b'
-REPLAY_ARMS = ('original', 'localized')
+BOARD = '11-board-replay'
+REPLAY_ARMS = ('original', 'localized', 'auto_recall')
 ADAPTER_ARMS = ('reactrell', 'seeded', *REPLAY_ARMS)
 ARMS = ('baseline', 'skill', 'reactrell', 'passive', 'seeded', *REPLAY_ARMS)
 SEED = 'request-history@1'
@@ -55,6 +56,11 @@ def prepare(source, dest, arm, hidden=True):
         for cue in card['on']:
             args.extend(['--on', cue])
         subprocess.run(args, cwd=dest, capture_output=True, check=True, timeout=30)
+        if arm == 'auto_recall':
+            # Simulate the source task's heading only; never use target wording to build the index.
+            heading = (CASES / BOARD / 'task.md').read_text().splitlines()[0].lstrip('# ')
+            subprocess.run(['node', ROOT / 'evals/build_recall_index.mjs', dest, REPLAY, heading],
+                           cwd=dest, check=True, timeout=30, stdout=subprocess.DEVNULL)
     if arm in ('passive', 'seeded'):
 
         def workshop(*args):
@@ -71,7 +77,7 @@ def prepare(source, dest, arm, hidden=True):
         workshop('discard', SEED, '--yes')
 
 
-def pi_command(arm, hidden, case=None):
+def pi_command(arm, hidden, case=None, *, sheet_only=False):
     # Explicit paths still work with discovery disabled (Pi 1.12). No global add-ons.
     flags = ['pi', '-p', '--mode', 'json', '--provider', PROVIDER, '--model', MODEL,
              '--no-session', '--approve', '--no-mcp', '--no-context-files', '--no-prompt-templates',
@@ -80,9 +86,9 @@ def pi_command(arm, hidden, case=None):
         flags += ['--skill', '.agents/skills/reactrell']
     if arm in ADAPTER_ARMS:
         flags += ['--extension', '.pi/extensions/reactrell/index.ts']
-    # Prompt triggers are evaluated before the first tool call. A later read of task.md
-    # isn't a user prompt. Supply the same real task title to every arm for this case.
-    title = (CASES / case / 'task.md').read_text().splitlines()[0].lstrip('# ') + '。' if case == KIOSK else ''
+    # Preserve the historical kiosk prompt by default. Sheet-only runs measure
+    # discovery after a normal read, without repeating the title in the user prompt.
+    title = (CASES / case / 'task.md').read_text().splitlines()[0].lstrip('# ') + '。' if case == KIOSK and not sheet_only else ''
     return flags + [title + PROMPT + (' Grading happens separately; no verifier is provided.' if hidden else '')]
 
 
@@ -124,18 +130,19 @@ def observations(stream, dest, seed=SEED):
         if event['type'] == 'tool_execution_start' and event.get('toolName') == 'read':
             path = event['args'].get('path', '')
             reads.add((dest / path).resolve())
-    hinted = after = False
+    hinted = after = method_read = False
     log = dest / '.actrell/usage.jsonl'
     if log.is_file() and not log.is_symlink():
         for line in log.read_text().splitlines():
             event = json.loads(line)
             if event.get('ref') == seed:
                 hinted |= event['event'] == 'hint'
+                method_read |= event['event'] == 'read'
                 after |= hinted and event['event'] == 'read'
     name, revision = seed.split('@')
     guide = dest / '.actrell/history' / name / revision / 'files/README.md'
     return dict(turns=turns, tokens=tokens, stop=last_stop, error_type=error_type if last_stop == 'error' else None,
-                hint=hinted, read_after_hint=after, guide_requested=guide.resolve() in reads,
+                hint=hinted, method_read=method_read, read_after_hint=after, guide_requested=guide.resolve() in reads,
                 skill_requested=(dest / '.agents/skills/reactrell/SKILL.md').resolve() in reads)
 
 
@@ -152,35 +159,61 @@ def grade(source, dest, env):
     return 'grader_error', [f'exit={code}: {err[-300:]}']
 
 
-def attempt(source, dest, arm, hidden, timeout):
+def saved_methods(dest, prior):
+    # Inspect metadata with the repository's CLI, not a script in the candidate project.
+    if not (dest / '.actrell').is_dir():
+        return dict(new_records=[], linked_methods=[])
+    try:
+        raw = subprocess.check_output(['node', ROOT / 'skills/reactrell/run.mjs', 'list', '--all'],
+                                      cwd=dest, stderr=subprocess.DEVNULL, timeout=10)
+        catalog = json.loads(raw)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return dict(catalog_error=True)
+    new = [r for r in catalog['records'] if r['ref'] != prior]
+    linked = [r['ref'] for r in new if prior and r['active'] and r['card']['kind'] == 'method'
+              and (prior == r['card'].get('from') or prior in r['card']['uses'])]
+    return dict(new_records=sorted(r['ref'] for r in new), linked_methods=sorted(linked),
+                catalog_error=bool(catalog['errors']))
+
+
+def attempt(source, dest, arm, hidden, timeout, *, sheet_only=False):
     prepare(source, dest, arm, hidden)
     scratch = dest / '.tmp'
     scratch.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
     env.pop('NODE_TEST_CONTEXT', None)
-    code, out, err, seconds = run(pi_command(arm, hidden, source.name), dest, timeout, env)
-    row = dict(pi_exit=code, seconds=seconds)
-    if code is None:
-        # A valid file may already be present. Only inspect the data-only cases;
-        # don't execute unfinished candidate code after killing its process group.
-        if source.name in ('11-board-replay', KIOSK):
-            row['artifact_status'], row['artifact_failures'] = grade(source, dest, env)
-        return dict(row, status='timeout')
-    if code:
-        return dict(row, status='pi_error', diagnostic=err[-300:])
+    code, out, _, seconds = run(pi_command(arm, hidden, source.name, sheet_only=sheet_only), dest, timeout, env)
+    prior = REPLAY if arm in REPLAY_ARMS else SEED if arm in ('seeded', 'passive') else None
+    row = dict(pi_exit=code, seconds=seconds, **saved_methods(dest, prior))
+    # An interrupted stream can end mid-event. Keep complete observations and the
+    # independent usage log, without turning an interrupted run into a completion.
+    if code != 0 and out and not out.endswith('\n'):
+        prefix, _, tail = out.rpartition('\n')
+        try:
+            json.loads(tail)
+        except ValueError:
+            out = prefix
+            row['partial_stream'] = True
     try:
         row.update(observations(out, dest, REPLAY if arm in REPLAY_ARMS else SEED))
     except (KeyError, ValueError, TypeError, OSError) as exc:
-        return dict(row, status='log_error', diagnostic=str(exc)[:300])
-    if row['stop'] not in ('stop', 'length'):
-        return dict(row, status='pi_error', diagnostic=row['error_type'] or err[-300:])
-    if row['stop'] == 'length':
-        return dict(row, status='truncated')
+        row['observation_error'] = type(exc).__name__
+    if code is None:
+        row['status'] = 'timeout'
+    elif code:
+        row.update(status='pi_error', diagnostic=row.get('error_type') or f'Pi exit {code}')
+    elif 'observation_error' in row:
+        row['status'] = 'log_error'
+    elif row['stop'] == 'length':
+        row['status'] = 'truncated'
+    elif row['stop'] != 'stop':
+        row.update(status='pi_error', diagnostic=row['error_type'] or 'unexpected stop')
+    if 'status' in row:
+        # Only inspect data submissions. Never run unfinished candidate code.
+        if source.name in (BOARD, KIOSK):
+            row['artifact_status'], row['artifact_failures'] = grade(source, dest, env)
+        return row
     status, failures = grade(source, dest, env)
-    history = dest / '.actrell/history'
-    prior = REPLAY if arm in REPLAY_ARMS else SEED if arm in ('seeded', 'passive') else None
-    saved = sorted(f'{p.parent.parent.name}@{p.parent.name}' for p in history.glob('*/*/record.json'))
-    row['new_records'] = [ref for ref in saved if ref != prior]
     return dict(row, status=status, failures=failures)
 
 
@@ -197,18 +230,21 @@ def check_manifest(cases):
     return hashlib.sha256(raw).hexdigest()
 
 
-def main(default_cases=None, default_arms=None):
+def main(default_cases=None, default_arms=None, default_repeats=1):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cases', nargs='?', default=default_cases)
     parser.add_argument('arms', nargs='?', default=default_arms or 'baseline,skill,reactrell')
-    parser.add_argument('repeats', nargs='?', type=int, default=1)
+    parser.add_argument('repeats', nargs='?', type=int, default=default_repeats)
+    parser.add_argument('--sheet-only', action='store_true', help='omit the kiosk title from the user prompt in every arm')
     args = parser.parse_args()
     cases, arms = (args.cases or '').split(','), args.arms.split(',')
     allowed = {d.name for d in CASES.iterdir() if d.is_dir() and (d / 'verify.mjs').is_file()}
     if not set(cases) <= allowed or not set(arms) <= set(ARMS) or args.repeats < 1:
         parser.error(f'choose case directories and arms from {ARMS}; repeats must be positive')
     if set(arms).intersection(REPLAY_ARMS) and cases != [KIOSK]:
-        parser.error(f'original/localized require {KIOSK} alone')
+        parser.error(f'{REPLAY_ARMS} require {KIOSK} alone')
+    if 'auto_recall' in arms and os.environ.get('REACTRELL_RECALL') == '0':
+        parser.error('auto_recall requires task wording recall; unset REACTRELL_RECALL=0')
     hidden = os.environ.get('HIDE_VERIFIER', '1') != '0'
     timeout = int(os.environ.get('PI_TIMEOUT', '420'))
     if timeout < 1:
@@ -217,7 +253,7 @@ def main(default_cases=None, default_arms=None):
         parser.error('duplicate case or arm; use repeats instead')
     SCRATCH.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix='batch-', dir=SCRATCH))
-    manifest = check_manifest(cases)
+    manifest = check_manifest([*cases, BOARD] if 'auto_recall' in arms else cases)
     print(folder, flush=True)
     with (folder / 'results.jsonl').open('x') as results:
         for n in range(args.repeats):
@@ -226,10 +262,14 @@ def main(default_cases=None, default_arms=None):
                 for arm in arms[shift:] + arms[:shift]:
                     dest = folder / f'{case}__{arm}__{n + 1}'
                     row = dict(case=case, arm=arm, n=n + 1, hidden=hidden, timeout=timeout,
-                               model=f'{PROVIDER}/{MODEL}', manifest=manifest)
-                    row.update(attempt(CASES / case, dest, arm, hidden, timeout))
+                               model=f'{PROVIDER}/{MODEL}', manifest=manifest, sheet_only=args.sheet_only)
+                    row.update(attempt(CASES / case, dest, arm, hidden, timeout, sheet_only=args.sheet_only))
                     print(json.dumps(row, ensure_ascii=False), file=results, flush=True)
-                    print(case, arm, n + 1, row['status'], row['seconds'], flush=True)
+                    print(case, arm, n + 1, row['status'], row['seconds'],
+                          'hint:', row.get('hint', '—'), 'read_after_hint:', row.get('read_after_hint', '—'),
+                          'guide_requested:', row.get('guide_requested', '—'),
+                          'linked_methods:', row.get('linked_methods', '—'),
+                          'artifact:', row.get('artifact_status', '—'), flush=True)
                     if row['status'].endswith('_error'):
                         raise SystemExit(f'Run invalid; see {folder}/results.jsonl')
 

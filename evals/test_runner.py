@@ -26,7 +26,7 @@ class RunnerTests(unittest.TestCase):
             prompts.add(args[-1])
             self.assertFalse((dest / 'verify.mjs').exists())
             self.assertFalse((dest / 'solution').exists())
-            adapter = arm in ('seeded', 'reactrell', 'original', 'localized')
+            adapter = arm in ('seeded', 'reactrell', 'original', 'localized', 'auto_recall')
             for flag, enabled in [('--extension', adapter), ('--skill', arm != 'baseline')]:
                 self.assertEqual(flag in args, enabled)
                 if enabled:
@@ -38,16 +38,18 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual((bundle / name).read_bytes(), (runner.ROOT / 'examples/request-history' / name).read_bytes())
         self.assertEqual(len(prompts), 1)
 
-    def test_kiosk_changes_only_one_prompt_cue(self):
+    def test_kiosk_keeps_same_prompt_and_only_changes_cue_or_index(self):
         import subprocess
         source = runner.CASES / runner.KIOSK
         prompt = runner.pi_command('baseline', True, runner.KIOSK)[-1]
         self.assertIn('上线验收', prompt)
         self.assertIn('上线验收', (runner.CASES / '11-board-replay/task.md').read_text().splitlines()[0])
-        for arm in ('original', 'localized'):
+        for arm in ('original', 'localized', 'auto_recall'):
             dest = self.root / arm
             runner.prepare(source, dest, arm)
             self.assertEqual(runner.pi_command(arm, True, runner.KIOSK)[-1], prompt)
+            sheet_prompt = runner.pi_command(arm, True, runner.KIOSK, sheet_only=True)[-1]
+            self.assertEqual(sheet_prompt, runner.pi_command('baseline', True)[-1])
             bundle = dest / '.actrell/history/replay-acceptance-coverage/1/files'
             self.assertEqual((bundle / 'README.md').read_bytes(), (runner.FIXTURE / 'README.md').read_bytes())
             expected = json.loads((runner.FIXTURE / 'card.json').read_text())
@@ -57,7 +59,9 @@ class RunnerTests(unittest.TestCase):
             def find(text):
                 raw = subprocess.check_output(['node', '.agents/skills/reactrell/run.mjs', 'find', text, '--auto'], cwd=dest)
                 return [r['ref'] for r in json.loads(raw)['matches']]
-            self.assertEqual(find(prompt), [runner.REPLAY] if arm == 'localized' else [])
+            self.assertEqual((dest / '.actrell/recall' / runner.REPLAY / 'keys.json').exists(), arm == 'auto_recall')
+            self.assertEqual(find(prompt), [] if arm == 'original' else [runner.REPLAY])
+            self.assertEqual(find(sheet_prompt), [])
             self.assertEqual(find('修改售票机 README'), [])
             self.assertEqual(find('acceptance replay'), [runner.REPLAY])
 
@@ -86,6 +90,38 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(row['status'], 'timeout')
             self.assertEqual(row['artifact_status'], 'pass')
 
+    def test_interrupted_replay_keeps_hint_read_and_grade_separate(self):
+        source = runner.CASES / runner.KIOSK
+        for code, expected in [(None, 'timeout'), (1, 'pi_error'), (0, 'pi_error')]:
+            dest = self.root / str(code)
+            def interrupted(*args):
+                log = dest / '.actrell/usage.jsonl'
+                log.write_text(''.join(json.dumps(dict(event=k, ref=runner.REPLAY)) + '\n' for k in ('hint', 'read')))
+                path = '.actrell/history/replay-acceptance-coverage/1/files/README.md'
+                stream = json.dumps(dict(type='tool_execution_start', toolName='read', args=dict(path=path))) + '\n'
+                if code is None:
+                    stream += '{"partial":"private text'
+                else:
+                    stream += json.dumps(dict(type='message_end', message=dict(role='assistant', stopReason='error')))
+                return code, stream, 'private text', 42
+            with patch.object(runner, 'run', side_effect=interrupted), patch.object(runner, 'grade', return_value=('pass', [])):
+                row = runner.attempt(source, dest, 'auto_recall', True, 420)
+            self.assertEqual(row['status'], expected)
+            self.assertTrue(row['hint'] and row['read_after_hint'] and row['guide_requested'])
+            self.assertEqual(row['artifact_status'], 'pass')
+            self.assertNotIn('private text', str(row))
+
+    def test_reference_is_distinct_from_a_read_or_an_unrelated_new_record(self):
+        import subprocess
+        dest = self.root / 'project'
+        runner.prepare(runner.CASES / runner.KIOSK, dest, 'original')
+        for name, flags in [('linked', ['--uses', runner.REPLAY]), ('other', []), ('gap', ['--uses', runner.REPLAY, '--need'])]:
+            subprocess.run(['node', '.agents/skills/reactrell/run.mjs', 'keep', name, '--summary', 'Method', *flags],
+                           cwd=dest, input=b'Guide.', capture_output=True, check=True)
+        self.assertEqual(runner.saved_methods(dest, runner.REPLAY), {
+            'new_records': ['gap@1', 'linked@1', 'other@1'], 'linked_methods': ['linked@1'], 'catalog_error': False})
+        self.assertEqual(runner.saved_methods(dest, None)['linked_methods'], [])
+
     def test_only_reads_after_the_seed_hint_count(self):
         folder = self.root / '.actrell'
         folder.mkdir()
@@ -95,6 +131,7 @@ class RunnerTests(unittest.TestCase):
         log.write_text(event('read') + event('hint') + event('read', 'another@1'))
         row = runner.observations('', self.root)
         self.assertTrue(row['hint'])
+        self.assertTrue(row['method_read'])
         self.assertFalse(row['read_after_hint'])
         log.write_text(log.read_text() + event('read'))
         self.assertTrue(runner.observations('', self.root)['read_after_hint'])
