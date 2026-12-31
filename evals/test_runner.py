@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import compare_usage
+import run_budget_transfer as budget
 import run_cases as runner
 
 
@@ -156,6 +157,50 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(all('token_delta' not in row for row in different))
         with self.assertRaises(ValueError):
             list(compare_usage.compare([control, control]))
+
+    def test_budget_arms_get_identical_published_history_but_not_source_usage(self):
+        import subprocess
+        learner = self.root / 'learner'
+        runner.prepare(runner.CASES / budget.SOURCE, learner, 'reactrell')
+        subprocess.run(['node', '.agents/skills/reactrell/run.mjs', 'keep', 'sample', '--summary', 'Method'],
+                       cwd=learner, input=b'Guide.', capture_output=True, check=True)
+        origin = learner / '.actrell'
+        (origin / 'usage.jsonl').write_text('not part of history\n')
+        (origin / 'recall').mkdir()
+        (origin / 'recall' / 'sample@1').mkdir()
+        (origin / 'recall' / 'sample@1' / 'keys.json').write_text('[]')
+        snap, digest = budget.snapshot_history(origin, self.root / 'frozen', 'sample@1')
+        (origin / 'recall' / 'sample@1' / 'keys.json').write_text('["changed"]')
+        for arm in budget.ARMS:
+            dest = self.root / arm
+            budget.copy_history(snap, dest)
+            self.assertFalse((dest / '.actrell/usage.jsonl').exists())
+            self.assertEqual((dest / '.actrell/recall/sample@1/keys.json').read_text(), '[]')
+            self.assertEqual((dest / '.actrell/history/sample/1/files/README.md').read_text(), 'Guide.')
+        self.assertEqual(len(digest), 64)
+        with self.assertRaises(ValueError):
+            budget.snapshot_history(origin, self.root / 'unpinned', 'sample')
+
+    def test_budget_cutoff_excludes_only_the_synthetic_zero_usage_abort(self):
+        def reply(stop, usage, content=None):
+            return json.dumps(dict(type='message_end', message=dict(role='assistant', stopReason=stop,
+                                                                   usage=dict(totalTokens=usage), content=content or [])))
+        marker = dict(loaded=True, reason='budget_exhausted', rounds=1, tokens=10)
+        stream = reply('toolUse', 10) + '\n' + reply('aborted', 0)
+        measured, cutoff = budget.cutoff_stream(stream, marker)
+        self.assertTrue(cutoff)
+        row = dict(runner.observations(measured, self.root), status='budget_exhausted', artifact_status='pass')
+        self.assertEqual(budget.budget_result(row, marker, 10, 1), 'pass')
+        self.assertEqual(budget.budget_result(dict(row, artifact_status='fail'), marker, 10, 1), 'fail')
+        self.assertEqual(budget.budget_result(dict(row, status='timeout'), marker, 10, 1), 'inconclusive')
+        self.assertEqual(budget.budget_result(dict(row, status='extra_model_work'), marker, 10, 1), 'inconclusive')
+        self.assertEqual(budget.cutoff_stream(stream, dict(marker, reason='over_budget')), (measured, True))
+        self.assertEqual(budget.budget_result(dict(row, tokens=9), marker, 10, 1), 'guard_error')
+        for tail in [reply('aborted', 1), reply('aborted', 0, [{'type': 'text'}]), reply('error', 0)]:
+            full = reply('toolUse', 10) + '\n' + tail
+            self.assertEqual(budget.cutoff_stream(full, marker), (full, False))
+        self.assertEqual(budget.budget_result(dict(row, tokens=11), marker, 10, 1), 'over_budget')
+        self.assertEqual(budget.budget_result(dict(row, tokens=None, token_turns=0), marker, 10, 1), 'unknown_usage')
 
     def test_only_reads_after_the_seed_hint_count(self):
         folder = self.root / '.actrell'
