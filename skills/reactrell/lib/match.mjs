@@ -148,7 +148,14 @@ function codeMatcher(parts, terms) {
   return term => matches.has(term);
 }
 
-/** Only explicit triggers produce unprompted hints. Fuzzy words help manual lookup. */
+/** Keep prompt exclusions in force for later tool events without storing the prompt. */
+export function eligible(records, text = '', situations = []) {
+  const contains = matcher(fold(text.slice(0, 16000)));
+  return records.filter(({ card }) => !card.not_on?.some(contains) &&
+    !card.not_when?.some(name => situations.includes(name)));
+}
+
+/** Explicit triggers and (for manual lookup only) fuzzy words. */
 export function rank(records, { text = '', paths = [], pathPatterns = [], source = '', diagnostic = [],
   situations = [], automatic = false, limit = 6 } = {}) {
   const query = fold(text.slice(0, 16000));

@@ -33,7 +33,7 @@ pi
 | [`SKILL.md`](skills/reactrell/SKILL.md) | 给 Agent 的入口，说明何时值得制作、检验或复用方法 |
 | [`lab.mjs`](skills/reactrell/lab.mjs) | 无状态、可复制的起步函数；[接口说明](skills/reactrell/references/lab.md) |
 | [`run.mjs`](skills/reactrell/run.mjs) | 维护项目里的草稿、版本、引用、未解问题与导出；[命令说明](skills/reactrell/references/workshop.md) |
-| [Pi 适配器](skills/reactrell/hosts/pi.ts) | 按需求、文件路径、读写信号和显式报错特征呈现少量线索，不改工具、权限或模型调用次数 |
+| [Pi 适配器](skills/reactrell/hosts/pi.ts) | 按需求、文件路径、读写信号、任务措辞和显式报错特征呈现少量线索，不改工具、权限或模型调用次数 |
 
 ## 查看项目积累
 

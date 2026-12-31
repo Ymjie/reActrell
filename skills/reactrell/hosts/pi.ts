@@ -3,7 +3,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalProjectPath, rootAt } from '../lib/files.mjs';
-import { nearbyHint, rank } from '../lib/match.mjs';
+import { eligible, nearbyHint, rank } from '../lib/match.mjs';
+import { publications, recall, remember, taskHeading, taskKeys, taskSheets } from '../lib/recall.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 
@@ -34,7 +35,7 @@ function returnedText(content: { type: string; text?: string }[] = []) {
   });
 }
 
-type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; nearby?: boolean };
+type Hit = { ref: string; summary: string; kind: string; avoid: string; score: number; nearby?: boolean; origin?: boolean };
 
 export default function reactrell(pi: ExtensionAPI) {
   const shown = new Set<string>();
@@ -42,7 +43,7 @@ export default function reactrell(pi: ExtensionAPI) {
   // What happened so far during this user request, not what it was about.
   const flow = { failures: 0, recoveredByEdit: false, edits: new Map<string, number>(), nudged: false };
   let catalog: Awaited<ReturnType<Workshop['catalog']>>['records'] = [];
-  let project: { root: string; cwd: string } | undefined;
+  let project: { root: string; cwd: string; keys: Set<string>; sheets: Set<string>; existing: Set<string> } | undefined;
   const sameCwd = (cwd: string, run = project) => !!run && (run.cwd === cwd || run.root === cwd);
 
   function reset() {
@@ -69,7 +70,7 @@ export default function reactrell(pi: ExtensionAPI) {
     try { recordUsageSync(project.root, event); } catch { /* usage metadata must never disturb the run */ }
   }
 
-  // Keep matching cards, never conversation or file contents.
+  // Keep matching cards and bounded task fingerprints, never the raw input.
   function collect({ text = '', paths = [], source = '', diagnostic = [], active = [] }: {
     text?: string; paths?: string[]; source?: string | string[]; diagnostic?: string[]; active?: string[];
   } = {}) {
@@ -80,6 +81,12 @@ export default function reactrell(pi: ExtensionAPI) {
     for (const hit of hits) {
       if (hit.score > (pending.get(hit.ref)?.score ?? 0)) pending.set(hit.ref, hit);
     }
+  }
+
+  async function fallback(run: NonNullable<typeof project>, keys: Set<string>) {
+    if (!keys.size || pending.size || shown.size) return;
+    const hit = await recall(run.root, eligible(catalog, '', situations()), keys);
+    if (hit && project === run && !pending.size && !shown.size) pending.set(hit.ref, hit);
   }
 
   // A reusable method is usually found after a detour, not before it.
@@ -97,14 +104,19 @@ export default function reactrell(pi: ExtensionAPI) {
   }
 
   function suggest() {
-    const hits = [...pending.values()].sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
+    // A parallel tool may have activated an exclusion or a stronger match.
+    const allowed = new Set(eligible(catalog, '', situations()).map(r => r.ref));
+    const valid = [...pending.values()].filter(hit => allowed.has(hit.ref));
+    const hits = (valid.some(hit => !hit.origin) ? valid.filter(hit => !hit.origin) : valid)
+      .sort((a, b) => b.score - a.score || a.ref.localeCompare(b.ref));
     pending.clear();
     if (!hits.length) return;
-    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, nearby }) => {
+    const items = hits.slice(0, budget - shown.size).map(({ ref, summary, kind, avoid, nearby, origin }) => {
       shown.add(ref);
       use({ event: 'hint', ref, ...(nearby ? { nearby: true } : {}) });
       const [name, version] = ref.split('@');
       return { ref, kind, summary, avoid, ...(nearby ? { match: 'weak lexical lead' } : {}),
+        ...(origin ? { match: 'weak lead: similar task wording' } : {}),
         guide: join('.actrell', 'history', name, version, 'files', 'README.md') };
     });
     return {
@@ -137,15 +149,19 @@ export default function reactrell(pi: ExtensionAPI) {
     if (event.messageType !== 'user' || !ctx.isProjectTrusted()) return;
     try {
       const root = await rootAt(ctx.cwd);
-      project = { root, cwd: ctx.cwd };
       const { records, errors } = await new Workshop(root).catalog({ hints: true });
-      catalog = records;
+      const run = { root, cwd: ctx.cwd, keys: taskKeys(event.prompt), sheets: taskSheets(event.prompt),
+        existing: new Set(records.map(r => r.ref)) };
+      project = run;
+      catalog = eligible(records, event.prompt);
       if (errors.length) ctx.ui.notify('reActrell: some project records are unreadable; use the CLI list command.', 'warning');
       collect({ text: event.prompt });
       if (!pending.size) {
         const candidate = nearbyHint(catalog, event.prompt, { situations: situations() });
         if (candidate) pending.set(candidate.ref, { ...candidate, nearby: true });
+        else await fallback(run, run.keys);
       }
+      if (project !== run || !ctx.isProjectTrusted()) return;
       const message = suggest();
       if (message) return { message };
     } catch {
@@ -160,6 +176,16 @@ export default function reactrell(pi: ExtensionAPI) {
     if (event.isError) flow.failures++;
     if (event.toolName === 'bash') {
       if (event.isError && catalog.some(r => r.card.errors?.length)) collect({ diagnostic: returnedText(event.content) });
+      if (!event.isError && run.keys.size) {
+        for (const ref of publications(returnedText(event.content))) {
+          if (project !== run || !ctx.isProjectTrusted()) return;
+          if (run.existing.has(ref)) continue;
+          try {
+            await remember(new Workshop(run.root), ref, run.keys);
+            run.existing.add(ref);
+          } catch { /* a publication is still usable without the optional index */ }
+        }
+      }
     } else if (!event.isError && ['read', 'edit', 'write'].includes(event.toolName)) {
       const path = await canonicalProjectPath(run.root, ctx.cwd, event.input.path);
       if (project !== run || !path) return;
@@ -178,6 +204,15 @@ export default function reactrell(pi: ExtensionAPI) {
           if (flow.failures) flow.recoveredByEdit = true;
         }
         collect({ paths: [path], source });
+        if (event.toolName === 'read' && (event.input.offset ?? 1) === 1 && run.sheets.size) {
+          const heading = taskHeading(path, source, run.sheets);
+          if (heading) {
+            const keys = taskKeys(heading);
+            for (const key of keys) if (run.keys.size < 48) run.keys.add(key);
+            await fallback(run, keys);
+            if (project !== run) return;
+          }
+        }
       }
     }
     collect({ active: situations() });

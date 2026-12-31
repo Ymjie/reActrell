@@ -48,7 +48,7 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 
 ### 11 → 14：模型会不会推翻自己的旧建议？
 
-11 号空历史组（`batch-lsd6pfv6`）主动保存了 `replay-acceptance-coverage@1`。`fixtures/board-method/` 保留其原卡和正文。原卡只有 `acceptance replay`、`catch fault`。14 号实验**人工**追加的 `上线验收` 来自 11 号标题，正文没有改。离线检查验证原卡对中文题名不触发，追加后触发，两者都不匹配无关 README 请求。
+11 号空历史组（`batch-lsd6pfv6`）主动保存了 `replay-acceptance-coverage@1`。`fixtures/board-method/` 保留其原卡和正文。原卡只有 `acceptance replay`、`catch fault`。14 号实验**人工**追加的 `上线验收` 来自 11 号标题，正文没有改。离线检查验证原卡对中文题名不触发，追加后触发，两者都不匹配无关 README 请求。任务措辞召回机制（见 workshop.md）在相同 Pi 会话内发布时会自动完成这一步，不再需要手动追加 `--on`。
 
 - `localized`：239.7 秒完成，触发并读取指南，93 屏覆盖全部 84 种三屏记录。还保存了 [`replay-budget-floor@1`](fixtures/kiosk-refinement/README.md)（仅作为结果留档，不注入实验），明确引用旧指南第三条：125 屏最多只有 123 个三屏窗口，不够让每种情况出现 3 次；题目保证每次触发必错，故一次就足够。新卡仍只用了英文触发词。
 - `baseline`：420.1 秒超时，但现场已生成的 93 屏文件用外部验证器复验也通过。不能把这次超时当作原生不会解。
