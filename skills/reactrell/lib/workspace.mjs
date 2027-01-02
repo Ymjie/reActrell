@@ -54,9 +54,10 @@ function relatedTo(c, records) {
 }
 
 // Drafts never enter automatic recall; they surface only as links on explicit lookups.
+// Unlike relatedTo, same-kind drafts are kept: publishing a method should surface an
+// existing method draft on the same topic so it can be merged instead of duplicated.
 function relatedDrafts(c, drafts) {
-  const other = drafts.filter(d => d.card.kind !== c.kind);
-  return rank(other, { text: [c.summary, ...c.on].join(' '), pathPatterns: c.paths,
+  return rank(drafts, { text: [c.summary, ...c.on].join(' '), pathPatterns: c.paths,
     source: c.signals.join('\n'), diagnostic: c.errors ?? [], limit: 3 })
     .map(hit => ({ ref: hit.ref, summary: hit.summary, score: hit.score }));
 }

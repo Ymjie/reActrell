@@ -26,7 +26,13 @@ export default function reactrell(pi: ExtensionAPI) {
   let generation = 0;
   let status: { cwd: string; cards: number; drafts: number; errors: number; phase: string; request?: Request } | undefined;
   let sessionCapture: { workUnits: number; activated: boolean; saved?: boolean } | undefined;
+  let sessionCaptureRoot: string | undefined;
   function reset() { project = undefined; generation++; }
+  function resetCapture(root: string) {
+    if (sessionCaptureRoot !== root) { sessionCapture = undefined; sessionCaptureRoot = root; }
+    sessionCapture ??= { workUnits: 0, activated: false, saved: false };
+    return sessionCapture;
+  }
 
   function statusText(current: NonNullable<typeof status>) {
     const request = current.request;
@@ -101,8 +107,10 @@ export default function reactrell(pi: ExtensionAPI) {
     if (!ctx.isProjectTrusted()) { redraw(ctx); return; }
     const current = generation;
     try {
-      const { records, errors, drafts } = await inventory(new Workshop(await rootAt(ctx.cwd)));
+      const root = await rootAt(ctx.cwd);
+      const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation) return;
+      resetCapture(root);
       status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready' };
     } catch {
       if (current !== generation) return;
@@ -119,8 +127,7 @@ export default function reactrell(pi: ExtensionAPI) {
       const root = await rootAt(ctx.cwd);
       const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation || !ctx.isProjectTrusted()) return;
-      sessionCapture ??= { workUnits: 0, activated: false, saved: false };
-      project = { root, cwd: ctx.cwd, request: new Request(records, undefined, undefined, undefined, sessionCapture), workshopReads: new Set() };
+      project = { root, cwd: ctx.cwd, request: new Request(records, undefined, undefined, undefined, resetCapture(root)), workshopReads: new Set() };
       status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready', request: project.request };
       const { text, usage } = project.request.start(event.prompt);
       report(ctx, project.request, usage);
@@ -209,5 +216,5 @@ export default function reactrell(pi: ExtensionAPI) {
       ...(captureText ? [entry('reactrell.capture', captureText)] : [])] };
   });
   pi.on('agent_settled', () => { sessionCapture = project?.request.sessionCapture; reset(); });
-  pi.on('session_shutdown', (_event, ctx) => { reset(); status = undefined; redraw(ctx); });
+  pi.on('session_shutdown', (_event, ctx) => { reset(); sessionCapture = undefined; sessionCaptureRoot = undefined; status = undefined; redraw(ctx); });
 }

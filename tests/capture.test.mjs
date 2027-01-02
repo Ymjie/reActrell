@@ -219,3 +219,19 @@ test('Pi counts completed tool batches, exposes watching/offered/saved only to t
   await events.tool_result({ toolName: 'other_tool', content }, ctx);
   for (let i = 0; i < CAPTURE_BATCH_THRESHOLD; i++) assert.equal(end(i), undefined);
 });
+
+test('Pi resets session capture state when the project root changes', async t => {
+  const rootA = await project(t);
+  const rootB = await project(t);
+  const events = {}, statuses = [];
+  piExtension({ on: (name, handler) => { events[name] = handler; }, registerCommand() {} });
+  const ctxA = { cwd: rootA, isProjectTrusted: () => true, ui: { setStatus: (_, text) => statuses.push(text), notify() {} } };
+  const begin = cwd => events.before_agent_start({ messageType: 'user', prompt: 'work' }, { ...ctxA, cwd });
+  const end = (cwd, i, toolResults = [{}, {}, {}]) => events.turn_end({ turnIndex: i, outcome: 'completed', entries: [], toolResults }, { ...ctxA, cwd });
+  await begin(rootA);
+  for (let i = 0; i < CAPTURE_BATCH_THRESHOLD + 1; i++) end(rootA, i);
+  assert.match(statuses.at(-1), /cap active/);
+  await begin(rootB);
+  assert.match(statuses.at(-1), /cap watching \(0\/3\)/);
+  await events.session_shutdown({}, ctxA);
+});

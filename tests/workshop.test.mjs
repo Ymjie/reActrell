@@ -339,17 +339,21 @@ test('drafts link to related drafts on create and publish but never enter automa
   const pending = await draft(w, 'cache-miss', { kind: 'need', summary: 'Cache entry missing on retry', paths: ['src/**/cache*.js'] });
   const result = await draft(w, 'retry-backoff', { kind: 'method', summary: 'Retry with backoff for cache misses', paths: ['src/**/cache*.js'] });
   assert.deepEqual(result.relatedDrafts.map(x => x.ref), [pending.draft]);
+  // Same-kind drafts still surface: a new method should find an existing method draft.
+  const sibling = await draft(w, 'retry-jitter', { kind: 'method', summary: 'Retry with jitter for cache misses', paths: ['src/**/cache*.js'] });
+  assert.ok(sibling.relatedDrafts.some(x => x.ref === result.draft));
   // Same-name drafts and unrelated drafts do not leak into the suggestions.
   const unrelated = await draft(w, 'unrelated', { kind: 'need', summary: 'Database migration ordering', paths: ['db/**'] });
   await writeFile(join(w.root, result.path, 'README.md'), 'Retry guidance text.');
   await w.publish(pending.draft, 'Pending draft verified.');
   const same = await draft(w, 'cache-miss', { from: pending.draft, kind: 'method', summary: 'Cache entry missing on retry, revised' });
-  assert.equal(same.relatedDrafts, undefined);
+  // Same-name drafts are excluded; other topical drafts may still link.
+  assert.ok(!same.relatedDrafts?.some(x => x.ref.startsWith('cache-miss@')));
   // Publishing surfaces the draft link once, then the draft stays out of the catalog.
   const published = await w.publish(result.draft, 'Checked against a local fixture.');
   assert.ok(!published.relatedDrafts || !published.relatedDrafts.some(x => x.ref === pending.draft));
   assert.deepEqual((await w.catalog()).records.map(r => r.ref).sort(), ['cache-miss@1', 'retry-backoff@1']);
   assert.equal(unrelated.draft.startsWith('unrelated@'), true);
   const { drafts } = await w.draftCatalog();
-  assert.deepEqual(drafts.map(d => d.ref).sort(), [same.draft, unrelated.draft].sort());
+  assert.deepEqual(drafts.map(d => d.ref).sort(), [same.draft, sibling.draft, unrelated.draft].sort());
 });
