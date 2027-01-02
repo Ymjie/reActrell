@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import piExtension from '../skills/reactrell/hosts/pi.ts';
 import { CAPTURE_NOTE } from '../skills/reactrell/lib/hint.mjs';
 import { card } from '../skills/reactrell/lib/match.mjs';
@@ -15,9 +17,11 @@ const hook = join(repo, 'skills/reactrell/hosts/hook.mjs');
 const finish = req => { req.completeWork(); return req.flush(); };
 const record = (name, fields) => ({ ref: `${name}@1`, card: card({ summary: name, ...fields }) });
 
-function commandHost(root, host, request = 'request') {
+function commandHost(root, host, request = 'request', usage = false) {
   return async (hook_event_name, fields = {}) => {
-    const call = exec(process.execPath, [hook, host], { cwd: root, timeout: 10000 });
+    const call = exec(process.execPath, [hook, host], {
+      cwd: root, timeout: 10000, env: { ...process.env, REACTRELL_USAGE: usage ? '1' : '' },
+    });
     call.child.stdin.end(JSON.stringify({ session_id: 'session', [host === 'claude' ? 'prompt_id' : 'turn_id']: request,
       hook_event_name, ...fields }));
     const { stdout } = await call;
@@ -71,6 +75,107 @@ for (const [host, threshold] of [['claude', CAPTURE_BATCH_THRESHOLD], ['codex', 
   });
 }
 
+// Hold the real lock in another process while callbacks are queued. The hold
+// exceeds the old timeout even after the hook children have started.
+async function holdCaptureLock(root, host, runWhileHeld) {
+  const release = join(root, 'release-lock');
+  const worker = exec(process.execPath, ['--input-type=module', '-e', `
+    import { existsSync } from 'node:fs';
+    import { updateState } from ${JSON.stringify(new URL('../skills/reactrell/lib/hookstate.mjs', import.meta.url).href)};
+    await updateState(process.cwd(), { host: process.argv[1], session: 'session', request: '' }, state => {
+      process.stdout.write('locked');
+      const wait = new Int32Array(new SharedArrayBuffer(4));
+      while (!existsSync(process.argv[2])) Atomics.wait(wait, 0, 0, 5);
+      return state;
+    });
+  `, host, release], { cwd: root, timeout: 10_000 });
+  // Surface a child that dies before taking the lock instead of waiting forever.
+  const ready = once(worker.child.stdout, 'data');
+  try {
+    assert.equal(await Promise.race([ready.then(([chunk]) => String(chunk)), worker.then(() => 'exited')]), 'locked');
+    const pending = runWhileHeld();
+    try { await delay(600); } finally { await writeFile(release, ''); }
+    return await pending;
+  } finally {
+    await writeFile(release, '');
+    await worker;
+  }
+}
+
+for (const host of ['codex', 'claude']) test(`${host}: queued hooks survive contention and commit valid request and session snapshots`, async t => {
+  const root = await project(t);
+  const sends = ['request-a', 'request-b'].map(request => commandHost(root, host, request));
+  const wire = await readFile(new URL('./fixtures/codex-0.172.0-hook.jsonl', import.meta.url), 'utf8');
+  const [, bash] = wire.trim().split('\n').map(line => JSON.parse(line));
+  const codexFields = { tool_name: bash.tool_name, tool_input: bash.tool_input, tool_response: bash.tool_response };
+  const claudeFields = { tool_name: 'Bash', tool_input: { command: 'printf smoke' }, tool_response: { stdout: 'smoke' } };
+  await Promise.all(sends.map(send => send('UserPromptSubmit', { prompt: 'parallel work' })));
+  const count = 24;
+  const tools = Array.from({ length: count }, (_, i) => ({ ...(host === 'codex' ? codexFields : claudeFields), tool_use_id: `unique-${i}` }));
+  const submit = (tool, i) => sends[i % 2]('PostToolUse', tool);
+  const complete = (tool, i) => boundary(sends[i % 2], host, [tool]);
+  const dir = join(root, '.actrell/hook-state');
+  const names = (await readdir(dir)).filter(name => name.endsWith('.json'));
+  assert.equal(names.length, 3);
+  const snapshots = () => Promise.all(names.map(async name => JSON.parse(await readFile(join(dir, name), 'utf8'))));
+  const outputs = await holdCaptureLock(root, host, async () => {
+    // Claude sends per-tool observations and a separate completion callback.
+    const calls = host === 'claude' ? tools.map(submit) : tools.map(complete);
+    const pending = Promise.all(calls);
+    let done = false;
+    const sample = (async () => {
+      while (!done) {
+        for (const state of await snapshots()) assert.equal(state.schema, 2);
+        await delay(10);
+      }
+    })();
+    try {
+      const outputs = await pending;
+      if (host === 'claude') {
+        assert.ok(outputs.every(output => output === undefined));
+        return await Promise.all(tools.map(complete));
+      }
+      return outputs;
+    } finally { done = true; await sample; }
+  });
+  assert.deepEqual(outputs.filter(Boolean), [CAPTURE_NOTE]);
+  const states = await snapshots();
+  for (const state of states.filter(state => state.request)) {
+    assert.equal(state.calls.length, count / 2);
+    assert.equal(state.workUnits, count / 2);
+  }
+  assert.equal(states.find(state => !state.request).workUnits, count);
+  await Promise.all(tools.map(complete)); // replay the same completion IDs
+  assert.deepEqual(await snapshots(), states);
+  assert.deepEqual((await readdir(dir)).sort(), names.sort());
+});
+
+test('parallel Codex hooks count across requests, offer once, and preserve save flags', async t => {
+  const root = await project(t);
+  const send = ['request-a', 'request-b'].map(request => commandHost(root, 'codex', request));
+  await Promise.all(send.map(call => call('UserPromptSubmit', { prompt: 'parallel work' })));
+  const tool = (i, response) => send[i % send.length]('PostToolUse', unknownTool(i, response));
+  const snapshots = async () => {
+    const dir = join(root, '.actrell/hook-state');
+    const files = (await readdir(dir)).filter(name => name.endsWith('.json'));
+    return Promise.all(files.map(async name => JSON.parse(await readFile(join(dir, name), 'utf8'))));
+  };
+  const first = await Promise.all(Array.from({ length: 12 }, (_, i) => tool(i)));
+  assert.deepEqual(first.filter(Boolean), [CAPTURE_NOTE]);
+  const before = await snapshots();
+  assert.deepEqual(before.filter(state => state.request).map(state => state.workUnits), [6, 6]);
+  assert.equal(before.find(state => !state.request).workUnits, 12);
+
+  const receipt = await cli(root, run, 'new', 'parallel', '--summary', 'Potential method');
+  const afterSave = await Promise.all([tool(12, JSON.stringify(receipt)), tool(13), tool(14), tool(1)]);
+  assert.deepEqual(afterSave.filter(Boolean), []);
+  const after = await snapshots();
+  const session = after.find(state => !state.request);
+  assert.equal(session.workUnits, 15); // call 1 was delivered twice
+  assert.equal(session.saved, true);
+  assert.equal(session.activated, true);
+});
+
 test('Claude batch ignores capture receipts inside failed tool responses', async t => {
   const root = await project(t);
   const send = commandHost(root, 'claude');
@@ -89,7 +194,7 @@ for (const [host, threshold] of [['claude', CAPTURE_BATCH_THRESHOLD], ['codex', 
     const root = await project(t);
     const saved = await cliInput(root, run, 'Guide.', 'keep', 'known', '--summary', 'Known method', '--on', 'known method');
     const guide = join(root, saved.path, 'README.md');
-    const send = commandHost(root, host);
+    const send = commandHost(root, host, 'request', true);
     await send('UserPromptSubmit', { prompt: 'review this' });
     for (let i = 0; i < 2; i++) {
       const event = { ...unknownTool(`read-${i}`), tool_name: host === 'claude' ? 'Read' : 'read_file', tool_input: { file_path: guide } };
@@ -220,7 +325,28 @@ test('Pi counts completed tool batches, exposes watching/offered/saved only to t
   for (let i = 0; i < CAPTURE_BATCH_THRESHOLD; i++) assert.equal(end(i), undefined);
 });
 
-test('Pi resets session capture state when the project root changes', async t => {
+test('Pi observes parallel tool results and counts the completed batch once', async t => {
+  const root = await project(t);
+  const handlers = {}, notices = [], statuses = [];
+  piExtension({ on: (name, handler) => { handlers[name] = handler; }, registerCommand: (_, { handler }) => { handlers.explain = handler; } });
+  const ctx = { cwd: root, isProjectTrusted: () => true, ui: { setStatus: (_, text) => statuses.push(text), notify: text => notices.push(text) } };
+  await cliInput(root, run, 'Guide.', 'keep', 'parallel-scope', '--summary', 'Parallel read scope', '--path', 'src/**');
+  await handlers.before_agent_start({ messageType: 'user', prompt: 'unrelated prompt' }, ctx);
+  const reads = Array.from({ length: 24 }, (_, i) => ({ toolName: 'read', toolCallId: `read-${i}`,
+    input: { path: `src/file-${i}.js` }, content: [{ type: 'text', text: 'project data' }] }));
+  await Promise.all([...reads, reads[0]].map(event => handlers.tool_result(event, ctx)));
+  const event = { outcome: 'completed', turnIndex: 1, toolResults: reads, entries: [] };
+  assert.match(handlers.turn_end(event, ctx).entries[0].content, /parallel-scope@1/);
+  assert.equal(handlers.turn_end(event, ctx), undefined);
+  assert.match(statuses.at(-1), /cap watching \(1\/3\)/);
+  await handlers.explain('explain', ctx);
+  assert.match(notices.at(-1), /tool observations: 24; duplicates: 1/);
+  handlers.agent_settled();
+  await handlers.before_agent_start({ messageType: 'user', prompt: 'next request' }, ctx);
+  assert.match(statuses.at(-1), /cap watching \(1\/3\)/);
+});
+
+test('Pi resets session capture on start, shutdown, cwd changes and project switches', async t => {
   const rootA = await project(t);
   const rootB = await project(t);
   const events = {}, statuses = [];
@@ -228,10 +354,36 @@ test('Pi resets session capture state when the project root changes', async t =>
   const ctxA = { cwd: rootA, isProjectTrusted: () => true, ui: { setStatus: (_, text) => statuses.push(text), notify() {} } };
   const begin = cwd => events.before_agent_start({ messageType: 'user', prompt: 'work' }, { ...ctxA, cwd });
   const end = (cwd, i, toolResults = [{}, {}, {}]) => events.turn_end({ turnIndex: i, outcome: 'completed', entries: [], toolResults }, { ...ctxA, cwd });
-  await begin(rootA);
-  for (let i = 0; i < CAPTURE_BATCH_THRESHOLD + 1; i++) end(rootA, i);
-  assert.match(statuses.at(-1), /cap active/);
-  await begin(rootB);
-  assert.match(statuses.at(-1), /cap watching \(0\/3\)/);
+  const activate = async cwd => {
+    await begin(cwd);
+    for (let i = 0; i < CAPTURE_BATCH_THRESHOLD + 1; i++) end(cwd, i);
+    assert.match(statuses.at(-1), /cap active/);
+  };
+  const assertFresh = async cwd => {
+    await begin(cwd);
+    assert.match(statuses.at(-1), /cap watching \(0\/3\)/);
+  };
+  await activate(rootA);
+  await events.session_start({}, ctxA);
+  assert.equal(end(rootA, 100), undefined); // the old request is gone too
+  await assertFresh(rootA);
+  await activate(rootA);
+  await events.session_shutdown({}, ctxA);
+  assert.equal(statuses.at(-1), undefined);
+  await assertFresh(rootA);
+  await activate(rootA);
+  await assertFresh(rootB);
+  await assertFresh(rootA);
+  await activate(rootA);
+  const alias = join(rootB, 'project-alias');
+  await symlink(rootA, alias);
+  await assertFresh(alias); // cwd changed even though its resolved root did not
+  await activate(alias);
+  await events.before_agent_start({ messageType: 'user', prompt: 'work' }, { ...ctxA, cwd: rootB, isProjectTrusted: () => false });
+  await assertFresh(alias);
+  await activate(alias);
+  await unlink(alias);
+  await symlink(rootB, alias);
+  await assertFresh(alias); // same cwd string, new resolved project root
   await events.session_shutdown({}, ctxA);
 });

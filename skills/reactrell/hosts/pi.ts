@@ -25,19 +25,20 @@ export default function reactrell(pi: ExtensionAPI) {
   const sameCwd = (cwd: string) => project && (project.cwd === cwd || project.root === cwd);
   let generation = 0;
   let status: { cwd: string; cards: number; drafts: number; errors: number; phase: string; request?: Request } | undefined;
-  let sessionCapture: { workUnits: number; activated: boolean; saved?: boolean } | undefined;
-  let sessionCaptureRoot: string | undefined;
+  let captureProject: { cwd: string; root: string; state: Request['sessionCapture'] } | undefined;
   function reset() { project = undefined; generation++; }
-  function resetCapture(root: string) {
-    if (sessionCaptureRoot !== root) { sessionCapture = undefined; sessionCaptureRoot = root; }
-    sessionCapture ??= { workUnits: 0, activated: false, saved: false };
-    return sessionCapture;
+  function resetSession() { reset(); captureProject = undefined; status = undefined; }
+  function sessionCapture(cwd: string, root: string) {
+    if (captureProject?.cwd !== cwd || captureProject.root !== root) {
+      captureProject = { cwd, root, state: { workUnits: 0, activated: false, saved: false } };
+    }
+    return captureProject.state;
   }
 
   function statusText(current: NonNullable<typeof status>) {
     const request = current.request;
     const state = request?.state;
-    const capture = !request ? '' : ` cap ${captureStatus({ ...sessionCapture, capturedInRequest: state?.capturedInRequest }, request.captureThreshold)}`;
+    const capture = !request ? '' : ` cap ${captureStatus({ ...request.sessionCapture, capturedInRequest: state?.capturedInRequest }, request.captureThreshold)}`;
     const handed = current.request?.explanation.handedOff ? ` ↑${current.request.explanation.handedOff}` : '';
     return `reActrell ${current.cards}c·${current.drafts}d${capture}${handed}`;
   }
@@ -104,13 +105,13 @@ export default function reactrell(pi: ExtensionAPI) {
   });
 
   pi.on('session_start', async (_event, ctx) => {
+    resetSession();
     if (!ctx.isProjectTrusted()) { redraw(ctx); return; }
     const current = generation;
     try {
       const root = await rootAt(ctx.cwd);
       const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation) return;
-      resetCapture(root);
       status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready' };
     } catch {
       if (current !== generation) return;
@@ -121,20 +122,24 @@ export default function reactrell(pi: ExtensionAPI) {
 
   pi.on('before_agent_start', async (event, ctx) => {
     reset();
+    if (captureProject?.cwd !== ctx.cwd || !ctx.isProjectTrusted()) {
+      captureProject = undefined;
+      status = undefined;
+    }
     if (event.messageType !== 'user' || !ctx.isProjectTrusted()) { redraw(ctx); return; }
     const current = generation;
     try {
       const root = await rootAt(ctx.cwd);
       const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation || !ctx.isProjectTrusted()) return;
-      project = { root, cwd: ctx.cwd, request: new Request(records, undefined, undefined, undefined, resetCapture(root)), workshopReads: new Set() };
+      project = { root, cwd: ctx.cwd, request: new Request(records, undefined, undefined, undefined, sessionCapture(ctx.cwd, root)), workshopReads: new Set() };
       status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready', request: project.request };
       const { text, usage } = project.request.start(event.prompt);
       report(ctx, project.request, usage);
       if (text) return { message: { customType: 'reactrell.candidates', display: true, content: text } };
     } catch {
       if (current !== generation) return;
-      reset();
+      resetSession();
       status = { cwd: ctx.cwd, cards: 0, drafts: 0, errors: 1, phase: 'unavailable' };
       redraw(ctx);
     }
@@ -143,11 +148,12 @@ export default function reactrell(pi: ExtensionAPI) {
   pi.on('tool_result', async (event, ctx) => {
     const run = project;
     if (!run || !sameCwd(ctx.cwd) || !ctx.isProjectTrusted()) return;
-    if (!event.isError && hasCaptureReceipt(run.root, event.content)) {
+    const read = event.toolName === 'read';
+    const fileTool = read || event.toolName === 'edit' || event.toolName === 'write';
+    if (!fileTool && !event.isError && hasCaptureReceipt(run.root, event.content)) {
       run.request.sessionCapture.activated = true;
       run.request.sessionCapture.saved = true;
       run.request.state.capturedInRequest = true;
-      sessionCapture = run.request.sessionCapture;
       try {
         const { records, drafts, errors } = await inventory(new Workshop(run.root));
         if (project === run && status?.request === run.request) {
@@ -157,11 +163,12 @@ export default function reactrell(pi: ExtensionAPI) {
       } catch { /* the receipt still counts */ }
     }
     if (project !== run || !ctx.isProjectTrusted()) return;
-    const read = event.toolName === 'read';
-    const fileTool = read || event.toolName === 'edit' || event.toolName === 'write';
-    const path = fileTool && (read || !event.isError) ? await canonicalProjectPath(run.root, ctx.cwd, event.input?.path) : undefined;
+    const hasCards = run.request.records.length > 0;
+    const path = (read || (fileTool && hasCards && !event.isError)) ? await canonicalProjectPath(run.root, ctx.cwd, event.input?.path) : undefined;
     if (project !== run || !ctx.isProjectTrusted()) return;
-    if (read && typeof event.toolCallId === 'string' && isWorkshopPath(path)) run.workshopReads.add(event.toolCallId);
+    const workshopRead = read && isWorkshopPath(path);
+    if (workshopRead && typeof event.toolCallId === 'string') run.workshopReads.add(event.toolCallId);
+    if (fileTool && !hasCards && !workshopRead) return;
     if (event.isError) {
       run.request.observe({ failed: true, diagnostic: event.toolName === 'bash' ? returnedText(event.content) : [],
         check: event.toolName === 'bash' ? checkKey('pi', event.input?.command) : undefined, callId: event.toolCallId });
@@ -183,10 +190,11 @@ export default function reactrell(pi: ExtensionAPI) {
         run.request.records = run.request.records.filter(record => active.has(record.ref));
       } catch { return; }
     }
-    const source = read ? returnedText(event.content)
-      : event.toolName === 'write' && typeof event.input.content === 'string' ? event.input.content
-        : event.toolName === 'edit' && Array.isArray(event.input.edits)
-          ? event.input.edits.flatMap(e => typeof e?.newText === 'string' ? [e.newText] : []) : '';
+    const source = workshopRead || !run.request.records.some(({ card }) => card.signals.length) ? ''
+      : read ? returnedText(event.content)
+        : event.toolName === 'write' && typeof event.input.content === 'string' ? event.input.content
+          : event.toolName === 'edit' && Array.isArray(event.input.edits)
+            ? event.input.edits.flatMap(e => typeof e?.newText === 'string' ? [e.newText] : []) : '';
     const feedback = run.request.observe({ path, read, wrote: !read, source, callId: event.toolCallId });
     if (feedback) use(feedback);
   });
@@ -215,6 +223,6 @@ export default function reactrell(pi: ExtensionAPI) {
     return { entries: [...event.entries, ...(text ? [entry('reactrell.candidates', text)] : []),
       ...(captureText ? [entry('reactrell.capture', captureText)] : [])] };
   });
-  pi.on('agent_settled', () => { sessionCapture = project?.request.sessionCapture; reset(); });
-  pi.on('session_shutdown', (_event, ctx) => { reset(); sessionCapture = undefined; sessionCaptureRoot = undefined; status = undefined; redraw(ctx); });
+  pi.on('agent_settled', reset);
+  pi.on('session_shutdown', (_event, ctx) => { resetSession(); redraw(ctx); });
 }

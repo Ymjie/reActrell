@@ -29,7 +29,7 @@ export async function handle(root, event, options) {
     } : undefined;
     const results = tools.filter(call => call && call.is_error !== true && call.is_interrupt !== true && call.tool_response?.is_error !== true)
       .map(call => call.tool_response);
-    return onTool(root, identity, undefined, { ...options, context: true, finish: true, work, results });
+    return onTool(root, identity, [], { ...options, context: true, finish: true, work, results });
   }
   if (name === 'PostToolUse' || name === 'PostToolUseFailure') {
     const tool = FILE_TOOLS[event?.tool_name];
@@ -38,7 +38,7 @@ export async function handle(root, event, options) {
     const response = event?.tool_response ?? {};
     const failed = name === 'PostToolUseFailure' || response?.is_error === true;
     const path = typeof input.file_path === 'string' ? input.file_path : undefined;
-    return onTool(root, identity, {
+    return onTool(root, identity, [{
       path, failed,
       read: tool === 'read' && !failed,
       wrote: tool === 'write' && !failed,
@@ -47,7 +47,7 @@ export async function handle(root, event, options) {
       diagnostic: tool === 'shell' && failed ? [text(event?.error ?? response.stderr ?? response.output ?? response)] : [],
       check: tool === 'shell' ? checkKey('claude', input.command) : undefined,
       callId: event.tool_use_id,
-    }, { ...options, context: false, results: failed ? [] : [event.tool_response] });
+    }], { ...options, context: false, results: failed ? [] : [event.tool_response] });
   }
   return undefined;
 }

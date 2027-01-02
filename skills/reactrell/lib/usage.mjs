@@ -23,8 +23,11 @@ function line(event) {
   return text;
 }
 
+export const usageEnabled = () => process.env.REACTRELL_USAGE === '1';
+
 // Synchronous so a host hook can record without awaiting.
 export function recordUsageSync(root, event) {
+  if (!usageEnabled()) return { recorded: false, reason: 'usage logging is disabled' };
   const text = line(event);
   const dir = join(root, '.actrell');
   try {

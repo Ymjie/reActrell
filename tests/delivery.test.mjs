@@ -26,7 +26,7 @@ test('Claude projects diagnostics at the next completed batch, isolated by promp
   const { root, save, start, end, fail, use } = await setup(t);
   await save('failure-check', { errors: ['Locale mismatch'] });
   await save('scope', { paths: ['src/*.js'] });
-  await save('repeat', { when: ['repeated-failure'] });
+  await save('repeat', { paths: ['src/retry.js'], not_when: ['repeated-failure'] });
   const event = { tool_use_id: 'unique-call' };
   assert.equal(await start(), undefined);
   assert.equal(await fail('Locale mismatch (private output)', event), undefined);
@@ -34,8 +34,8 @@ test('Claude projects diagnostics at the next completed batch, isolated by promp
   assert.equal(await end({ prompt_id: 'other-prompt' }), undefined);
   assert.equal(await end({ session_id: 'other-session' }), undefined);
   assert.equal(await end({ agent_id: 'other-agent' }), undefined);
-  assert.equal(await use('Read', { file_path: 'src/private.js' }), undefined);
-  assert.deepEqual(refs(await end()), ['failure-check@1', 'scope@1']);
+  assert.equal(await use('Read', { file_path: 'src/retry.js' }), undefined);
+  assert.deepEqual(refs(await end()), ['failure-check@1', 'repeat@1', 'scope@1']);
   assert.equal(await end(), undefined);
   const dir = join(root, '.actrell', 'hook-state');
   const files = await readdir(dir);
@@ -114,6 +114,38 @@ test('Pi sends an unseen correction after a guide read and rechecks its mute sta
   await open();
   const captureOnly = end();
   assert.deepEqual(captureOnly.entries.map(e => e.customType ?? e.type), ['reactrell.capture']);
+});
+
+test('Pi reads source text only when an eligible card uses a code signal', async t => {
+  const { root, save } = await setup(t);
+  const events = {};
+  piExtension({ on: (name, fn) => { events[name] = fn; }, registerCommand() {} });
+  const ctx = { cwd: root, isProjectTrusted: () => true, ui: { notify() {} } };
+  const begin = () => events.before_agent_start({ messageType: 'user', prompt: 'review' }, ctx);
+  let samples = 0;
+  const read = { toolName: 'read', input: { path: 'src/cache.js' }, content: [{
+    type: 'text', get text() { samples++; return 'cacheKey()'; },
+  }] };
+  const end = () => events.turn_end({ outcome: 'completed', entries: [], toolResults: [read] }, ctx);
+  assert.equal(await begin(), undefined);
+  await events.tool_result(read, ctx);
+  assert.equal(end(), undefined);
+  assert.equal(samples, 0);
+
+  await save('scope', { paths: ['src/cache.js'] });
+  await save('excluded-signal', { signals: ['cacheKey'], not_on: ['review'] });
+  assert.equal(await begin(), undefined);
+  await events.tool_result(read, ctx);
+  assert.deepEqual(refs(end().entries[0].content), ['scope@1']);
+  assert.equal(samples, 0);
+
+  await save('signal', { signals: ['cacheKey'] });
+  assert.equal(await begin(), undefined);
+  await events.tool_result(read, ctx);
+  const atThreshold = end().entries;
+  assert.deepEqual(refs(atThreshold[0].content), ['scope@1', 'signal@1']);
+  assert.equal(atThreshold[1].customType, 'reactrell.capture');
+  assert.equal(samples, 1);
 });
 
 test('Pi status and explanation never add model messages, including before the first request', async t => {

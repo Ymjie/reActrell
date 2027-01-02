@@ -8,6 +8,7 @@ import { CAPTURE_NOTE } from '../skills/reactrell/lib/hint.mjs';
 const installer = join(repo, 'install.mjs');
 const hookEntry = root => join(root, '.agents/skills/reactrell/hosts/hook.mjs');
 const runnerEntry = root => join(root, '.agents/skills/reactrell/run.mjs');
+const withUsage = { env: { ...process.env, REACTRELL_USAGE: '1' } };
 
 async function install(t, ...flags) {
   const root = await project(t);
@@ -114,20 +115,48 @@ test('prompt and tool events surface methods through each host without executing
     '--on', '缓存串值', '--signal', 'cache.set(', '--path', 'src/**/quote.js');
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
   for (const host of ['codex', 'claude']) {
-    const prompt = await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '请处理缓存串值', session_id: 's1', turn_id: 't1' }));
+    const prompt = await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '请处理缓存串值', session_id: 's1', turn_id: 't1' }), { env: {} });
     assert.match(parse(prompt), /history-check@1/);
     const quiet = await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '让报价接口快一点', session_id: 's2', turn_id: 't1' }));
     assert.equal(quiet, '');
     const codexTool = { hook_event_name: 'PostToolUse', tool_name: 'apply_patch', tool_input: { path: 'src/quote.js', new_text: 'cache.set(key, value)' }, session_id: 's2', turn_id: 't1' };
     const claudeTool = { hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: 'src/quote.js', content: 'cache.set(key, value)' }, session_id: 's2', turn_id: 't1' };
-    const tool = await feed(root, host, JSON.stringify(host === 'codex' ? codexTool : claudeTool));
+    const tool = await feed(root, host, JSON.stringify(host === 'codex' ? codexTool : claudeTool), { env: {} });
     assert.match(parse(tool), /history-check@1/);
     assert.doesNotMatch(parse(tool), /secretValue|key, value/);
     assert.equal((parse(tool).match(/history-check@1/g) ?? []).length, 1);
   }
-  const usage = JSON.parse((await exec(process.execPath, [runnerEntry(root), 'usage'], { cwd: root, timeout: 15000 })).stdout);
-  assert.equal(usage.events, 4);
-  assert.equal(usage.refs[0].hints, 4);
+  await assert.rejects(readFile(join(root, '.actrell/usage.jsonl')), { code: 'ENOENT' });
+});
+
+test('Codex 0.172.0 wire samples replay multi-file patches and do not guess Bash exit status', async t => {
+  const { root } = await install(t, '--codex');
+  const save = (name, flag, cue) => cliInput(root, runnerEntry(root), 'Guide.', 'keep', name, '--summary', name, flag, cue);
+  await save('updated-file', '--path', 'nested/before.txt');
+  await save('added-file', '--path', 'nested/second file.txt');
+  await save('added-signal', '--signal', 'updated');
+  await save('removed-signal', '--signal', 'old');
+  await save('bash-failure', '--error', 'smoke-bad-stderr');
+  await save('failed-patch', '--path', 'nested/absent.txt');
+  const wire = await readFile(new URL('./fixtures/codex-0.172.0-hook.jsonl', import.meta.url), 'utf8');
+  const [prompt, ok, nonzero, patch, attempt] = wire.trim().split('\n').map(line => JSON.parse(line));
+  const cwd = join(root, 'nested');
+  await mkdir(cwd);
+  const send = (event, fields) => feed(root, 'codex', JSON.stringify({ ...event, cwd, ...fields }));
+  assert.equal(await send(prompt), '');
+  assert.equal(await send(ok), '');
+  assert.equal(await send(nonzero), ''); // The real hook omitted any failure metadata.
+  assert.equal(await send(attempt), ''); // The failed patch emitted only a PreToolUse event.
+  assert.equal(await send(attempt, { hook_event_name: 'PostToolUse', tool_use_id: 'patch-error',
+    tool_response: 'Exit code: 1\nWall time: 0.1 seconds\nOutput:\nPatch failed.' }), '');
+  const output = JSON.parse(await send(patch)).hookSpecificOutput;
+  assert.equal(output.hookEventName, 'PostToolUse');
+  for (const ref of ['updated-file', 'added-file', 'added-signal']) assert.match(output.additionalContext, new RegExp(`${ref}@1`));
+  assert.doesNotMatch(output.additionalContext, /removed-signal@1|failed-patch@1|smoke-bad-stderr/);
+  assert.equal(await send(patch), ''); // A replay does not advance the capture counter.
+  assert.equal(await send(prompt, { session_id: 'explicit' }), '');
+  assert.match(parse(await send(nonzero, { session_id: 'explicit', is_error: true })), /bash-failure@1/);
+  await assert.rejects(readFile(join(cwd, 'second file.txt')), { code: 'ENOENT' });
 });
 
 test('failed shell output triggers error signatures only when failure is explicit', async t => {
@@ -135,7 +164,7 @@ test('failed shell output triggers error signatures only when failure is explici
   await cliInput(root, runnerEntry(root), 'Check quota failures.', 'keep', 'failure-check', '--summary', 'Review quota failures', '--error', 'RangeError: quota too small');
   for (const host of ['codex', 'claude']) {
     await feed(root, host, JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '让报价接口快一点', session_id: 's3', turn_id: 't1' }));
-    const codexFail = { hook_event_name: 'PostToolUse', tool_name: 'shell', tool_response: { success: false, output: 'RangeError: quota too small (private logs)' }, session_id: 's3', turn_id: 't1' };
+    const codexFail = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { success: false, output: 'RangeError: quota too small (private logs)' }, session_id: 's3', turn_id: 't1' };
     const claudeFail = { hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_response: { is_error: true, stderr: 'RangeError: quota too small (private logs)' }, session_id: 's3', turn_id: 't1' };
     const failed = await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail));
     assert.match(parse(failed), /failure-check@1/);
@@ -166,8 +195,8 @@ test('state keys are isolated per host/session/request and never store plaintext
 test('guide reads are recorded through hook events too', async t => {
   const { root } = await install(t, '--claude');
   const kept = await cliInput(root, runnerEntry(root), 'Guide.', 'keep', 'history-check', '--summary', 'Compare request independence', '--on', '缓存串值');
-  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 's', turn_id: 't' }));
-  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: `.actrell/history/history-check/1/files/README.md` }, session_id: 's', turn_id: 't' }));
+  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 's', turn_id: 't' }), withUsage);
+  await feed(root, 'claude', JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: `.actrell/history/history-check/1/files/README.md` }, session_id: 's', turn_id: 't' }), withUsage);
   const usage = JSON.parse((await exec(process.execPath, [runnerEntry(root), 'usage'], { cwd: root, timeout: 15000 })).stdout);
   const ref = usage.refs.find(r => r.ref === kept.ref);
   assert.equal(ref.hints, 1);
@@ -183,12 +212,13 @@ test('command hooks fill idle budget from tool-only evidence and attribute manua
   await save('scope', '--path', 'src/**');
   for (const host of ['codex', 'claude']) {
     let turn = 't';
-    const send = payload => feed(root, host, JSON.stringify({ session_id: 's', turn_id: turn, ...payload }));
+    const send = payload => feed(root, host, JSON.stringify({ session_id: 's', turn_id: turn, ...payload }), withUsage);
     const tool = (name, path, response) => send({ hook_event_name: 'PostToolUse', tool_name: name,
-      tool_input: { path, file_path: path, command: 'npm test' }, tool_response: response });
+      tool_input: name === 'apply_patch' ? { command: `*** Begin Patch\n*** Add File: ${path}\n+content\n*** End Patch` }
+        : { path, file_path: path, command: 'npm test' }, tool_response: response });
     const initial = parse(await send({ hook_event_name: 'UserPromptSubmit', prompt: 'quote service' }));
     assert.doesNotMatch(initial, /c@1/);
-    const fail = () => tool(host === 'codex' ? 'shell' : 'Bash', undefined, { is_error: true, output: 'private error' });
+    const fail = () => tool('Bash', undefined, { is_error: true, output: 'private error' });
     assert.equal(await fail(), '');
     assert.match(parse(await tool(host === 'codex' ? 'apply_patch' : 'Write', 'src/private.js')), /scope@1/);
     const last = await fail(); // the three-version hard cap does not grow

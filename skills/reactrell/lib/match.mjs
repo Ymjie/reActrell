@@ -18,10 +18,9 @@ function phrases(values, label) {
   return [...new Set(values.map(text => line(text, 120, label)))];
 }
 
-// Situations the host can observe while a request is in progress. They describe
-// what is happening, not what the task is about, so a method about a blind spot can be
-// offered at the moment it matters even when the user's words differ from last time.
-export const SITUATIONS = ['after-failure', 'repeated-failure', 'same-failure-after-edit', 'revisit-file', 'edited-cleanly'];
+// Broad situations can filter automatic hints or be queried manually, but do not trigger them.
+export const RECALL_SITUATIONS = ['same-failure-after-edit', 'revisit-file'];
+export const SITUATIONS = [...RECALL_SITUATIONS, 'after-failure', 'repeated-failure', 'edited-cleanly'];
 export const RELATIONS = ['contradicts', 'limits', 'resolves', 'refines'];
 
 function situationList(values, label) {
@@ -164,7 +163,7 @@ function codeMatcher(parts, terms) {
 // Explicit situation and relation declarations are also automatic cues.
 export function canSuggest(c) {
   return !c.manual_only && !!(c.nearby || c.on?.length || c.paths?.length || c.signals?.length || c.errors?.length ||
-    c.when?.length || RELATIONS.some(relation => c[relation]?.length));
+    c.when?.some(name => RECALL_SITUATIONS.includes(name)) || RELATIONS.some(relation => c[relation]?.length));
 }
 
 /** Apply prompt exclusions once, without retaining user text across tool events. */
@@ -189,7 +188,7 @@ export function rank(records, { text = '', paths = [], pathPatterns = [], source
     // shows it, flagged, so the condition can be judged by the caller.
     const blockedBy = [...(c.not_on ?? []).filter(prompt), ...(c.not_when ?? []).filter(name => active.has(name))];
     if (blockedBy.length && automatic) continue;
-    const observed = (c.when ?? []).filter(name => active.has(name));
+    const observed = (c.when ?? []).filter(name => active.has(name) && (!automatic || RECALL_SITUATIONS.includes(name)));
     const matched = [...c.on.filter(prompt), ...c.signals.filter(signal),
       ...(c.errors ?? []).filter(signature => diagnostic.some(part => part.includes(signature)))];
     const files = c.paths.filter(pattern => paths.some(path => glob(pattern, path)) ||

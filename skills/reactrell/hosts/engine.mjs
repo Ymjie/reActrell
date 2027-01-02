@@ -1,11 +1,11 @@
-/** Command hooks: restore and commit one policy decision under the request lock. */
+/** Command hooks: restore and commit a policy decision under session and request locks. */
 import { canonicalProjectPath, isWorkshopPath } from '../lib/files.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 import { clip, hasCaptureReceipt } from '../lib/hint.mjs';
 import { CAPTURE_CALL_THRESHOLD } from '../lib/policy.mjs';
 import { Request } from '../lib/request.mjs';
-import { blank, hasRecallCandidates, readCaptureSession, updateCaptureSession, updateState } from '../lib/hookstate.mjs';
+import { blank, hasRecallCandidates, sweepHookState, updateCaptureSession, updateState } from '../lib/hookstate.mjs';
 
 function emit(root, decision, read) {
   for (const event of [read, ...(decision?.usage ?? [])]) {
@@ -17,57 +17,52 @@ function emit(root, decision, read) {
 
 export async function onPrompt(root, identity, prompt) {
   const { records } = await new Workshop(root).catalog({ hints: true });
-  const session = readCaptureSession(root, identity.host, identity.session, identity.agent) ?? { workUnits: 0, activated: false };
-  const request = new Request(records, undefined, undefined, undefined, session);
+  const request = new Request(records);
   const decision = request.start(prompt);
-  const saved = updateState(root, identity, current => current.started ? undefined : {
+  if (!identity.session || !identity.request) return emit(root, decision);
+  const saved = await updateCaptureSession(root, identity, () => updateState(root, identity, current => current.started ? undefined : {
     ...blank(identity.host, identity.session, identity.request),
     started: true, allowed: request.records.map(r => r.ref), ...request.state,
-    capturedInRequest: session.activated || request.state.capturedInRequest,
-    captureHintShown: session.activated || request.state.captureHintShown,
-  }, { clean: true });
-  // Without a request identifier, prompt matching is safe but tool state is not.
+  }));
   if (saved) {
-    updateCaptureSession(root, identity.host, identity.session, identity.agent,
-      state => ({ ...state, workUnits: session.workUnits, activated: session.activated, saved: session.saved === true }));
+    await sweepHookState(root);
     return emit(root, decision);
   }
-  return undefined;
 }
 
-export async function onTool(root, identity, observation, { context, finish = false, work, results = [] }) {
+export async function onTool(root, identity, observations, { context, cwd = root, finish = false, work, results = [] }) {
   if (!identity.session || !identity.request) return;
-  const session = readCaptureSession(root, identity.host, identity.session, identity.agent) ?? { workUnits: 0, activated: false };
   const hasCandidates = hasRecallCandidates(root, identity);
   if (hasCandidates === undefined) return;
-  const [path, { records }] = await Promise.all([
-    canonicalProjectPath(root, root, observation?.path),
+  const [observed, { records }] = await Promise.all([
+    Promise.all(observations.map(async observation => ({
+      ...observation,
+      path: await canonicalProjectPath(root, cwd, observation.path),
+      source: clip(observation.source),
+      diagnostic: observation.diagnostic?.flatMap(part => clip(part)),
+    }))),
     hasCandidates ? new Workshop(root).catalog({ hints: true }) : { records: [] },
   ]);
-  const countWork = !!work && work.count !== false && !(work.readOnly && isWorkshopPath(path));
-  const source = clip(observation?.source);
-  const diagnostic = observation?.diagnostic?.flatMap(part => clip(part));
+  const countWork = !!work && work.count !== false && !(work.readOnly && isWorkshopPath(observed[0]?.path));
+  const receipt = results.some(result => hasCaptureReceipt(root, result));
   let decision, read;
-  const saved = updateState(root, identity, state => {
+  // Lock session before request; dedup and the capture decision both use fresh state.
+  const saved = await updateCaptureSession(root, identity, session => updateState(root, identity, state => {
     const allowed = new Set(state.allowed);
     if (!state.started) return;
     const request = new Request(records.filter(r => allowed.has(r.ref)), state, undefined,
       identity.host === 'codex' ? CAPTURE_CALL_THRESHOLD : undefined, session);
     if (work && !request.completeWork(work.id, countWork)) return;
-    if (!state.capturedInRequest && results.some(result => hasCaptureReceipt(root, result))) {
+    if (receipt) {
       state.capturedInRequest = true;
       session.activated = true;
       session.saved = true;
     }
-    if (observation) read = request.observe({ ...observation, path, source, diagnostic });
+    for (const observation of observed) read = request.observe(observation) ?? read;
     if (finish) request.finishBatch();
     if (context) decision = request.flush({ offerCapture: countWork });
     else request.defer();
     return state;
-  }, { create: false });
-  if (saved) {
-    updateCaptureSession(root, identity.host, identity.session, identity.agent,
-      state => ({ ...state, workUnits: session.workUnits, activated: session.activated, saved: session.saved === true }));
-    return emit(root, decision, read);
-  }
+  }, { create: false }));
+  if (saved) return emit(root, decision, read);
 }

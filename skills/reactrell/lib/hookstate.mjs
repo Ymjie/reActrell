@@ -1,14 +1,15 @@
 /** Minimal per-request state for command hooks. Stores no prompt, path, command or code text. */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { initialState } from './request.mjs';
 
 const STATE = '.actrell/hook-state';
 const TTL = 24 * 60 * 60 * 1000;
-const LOCK_WAIT = 100;
-const LOCK_STALE = 60 * 1000;
+const LOCK_WAIT = 8_000; // Leave headroom for the host's 10 s hook deadline.
+const LEGACY_LOCK_STALE = 60_000;
 const MAX_KEYS = 64;
 
 const digest = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 24);
@@ -17,9 +18,7 @@ function keyOf(host, session, agent, request) {
   return digest([host, session ?? '', agent ?? '', request ?? ''].join('\0'));
 }
 
-function locate(root, { host, session, agent, request }, create) {
-  const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
-  if (!valid(session) || (!valid(request) && request !== '') || (agent !== undefined && !valid(agent))) return undefined;
+function stateDirectory(root, create = false) {
   const dir = join(root, STATE);
   for (const path of [join(root, '.actrell'), dir]) {
     if (create) {
@@ -28,62 +27,125 @@ function locate(root, { host, session, agent, request }, create) {
     try { if (!lstatSync(path).isDirectory()) return undefined; }
     catch { return undefined; }
   }
-  return { dir, key: keyOf(host, session, agent, request) };
+  return dir;
 }
 
-// A session-scoped lock file. Wait up to 100 ms; reclaim a lock older than 60 s.
-function lock(dir, name) {
-  const path = join(dir, `${name}.lock`);
-  const deadline = Date.now() + LOCK_WAIT;
-  while (true) {
-    try {
-      const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      return () => { try { unlinkSync(path); } catch { /* already gone */ } };
-    } catch (e) {
-      if (e.code !== 'EEXIST') return undefined;
+function locate(root, { host, session, agent, request }, create) {
+  const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
+  if (!valid(session) || (!valid(request) && request !== '') || (agent !== undefined && !valid(agent))) return undefined;
+  const dir = stateDirectory(root, create);
+  if (dir) return { dir, key: keyOf(host, session, agent, request) };
+}
+
+function readRegular(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1) return;
+    return readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
+}
+
+function ownerGone(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try { process.kill(pid, 0); } catch (e) { return e.code === 'ESRCH'; }
+  return false;
+}
+
+function releaseOwner(path, owner) {
+  try { unlinkSync(join(path, owner)); } catch { return; }
+  try { rmdirSync(path); } catch { /* already gone, or another owner moved in */ }
+}
+
+function reclaim(path) {
+  try {
+    const info = lstatSync(path);
+    if (info.isDirectory()) {
+      const owners = readdirSync(path);
+      const owner = owners.length === 1 && /^(\d+)-[a-f0-9-]+$/.exec(owners[0]);
+      if (!owners.length) {
+        try { rmdirSync(path); } catch { /* another owner may have acquired it */ }
+      } else if (owner && ownerGone(Number(owner[1]))) releaseOwner(path, owners[0]);
+    } else if (info.isFile() && Date.now() - info.mtimeMs > LEGACY_LOCK_STALE) {
+      // Older installs used a regular PID file. unlink cannot remove a new lock directory.
+      const text = readRegular(path);
+      if (text === '' || ownerGone(Number(text))) unlinkSync(path);
+    } else if (!info.isFile()) return false;
+  } catch (e) { if (e.code !== 'ENOENT') return false; }
+  return true;
+}
+
+// Rename publishes a nonempty directory atomically. POSIX refuses to replace a
+// nonempty destination. Release/recovery removes only the unique owner marker;
+// a retrying process can never unlink a different owner's lock.
+async function lock(dir, key, wait = LOCK_WAIT) {
+  const path = join(dir, `${key}.lock`);
+  const owner = `${process.pid}-${randomUUID()}`;
+  const pending = join(dir, `.${key}.${owner}.tmp`);
+  const deadline = performance.now() + wait;
+  try {
+    mkdirSync(pending, { mode: 0o700 });
+    writeFileSync(join(pending, owner), '', { flag: 'wx', mode: 0o600 });
+    let pause = 2;
+    while (true) {
       try {
-        if (Date.now() - statSync(path).mtimeMs > LOCK_STALE) { unlinkSync(path); continue; }
-      } catch { /* raced; retry */ }
-      if (Date.now() >= deadline) return undefined;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        renameSync(pending, path);
+        return () => releaseOwner(path, owner);
+      } catch (e) {
+        if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EISDIR'].includes(e.code)) return;
+      }
+      if (performance.now() >= deadline || !reclaim(path)) return;
+      // Back off with jitter to avoid waking all waiting hooks at once.
+      await delay(pause + Math.random() * pause);
+      pause = Math.min(32, pause * 2);
     }
-  }
+  } catch { return undefined; }
+  finally { releaseOwner(pending, owner); }
 }
 
 function read(dir, key) {
   try {
-    const data = JSON.parse(readFileSync(join(dir, `${key}.json`), 'utf8'));
-    if (!data || data.schema !== 2 || data.expires < Date.now()) return undefined;
-    return data;
-  } catch { return undefined; }
+    const data = JSON.parse(readRegular(join(dir, `${key}.json`)));
+    if (data?.schema === 2 && Number.isFinite(data.expires) && data.expires > Date.now()) return data;
+  } catch { /* missing or unreadable */ }
 }
 
-function write(dir, key, data) {
-  const tmp = join(dir, `.${key}.${process.pid}.tmp`);
+function stateWritable(path) {
+  try {
+    const info = lstatSync(path);
+    return info.isFile() && info.nlink === 1;
+  } catch (e) { return e.code === 'ENOENT'; }
+}
+
+function write(path, dir, key, data) {
+  const tmp = join(dir, `.${key}.${randomUUID()}.tmp`);
   const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-  try { writeSync(fd, JSON.stringify(data)); } finally { closeSync(fd); }
-  try { renameSync(tmp, join(dir, `${key}.json`)); }
-  finally { try { unlinkSync(tmp); } catch { /* renamed away */ } }
+  try {
+    try { writeFileSync(fd, JSON.stringify(data)); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } finally { try { unlinkSync(tmp); } catch { /* renamed away */ } }
 }
 
-// Limit metadata reads on the prompt path; tool events never sweep.
-function sweep(dir) {
+// Only prompts sweep, after releasing their locks. Recheck expiry with the
+// same lock as the writer so a sweep cannot unlink a freshly replaced record.
+export async function sweepHookState(root) {
+  const dir = stateDirectory(root);
+  if (!dir) return;
   let names;
   try { names = readdirSync(dir); } catch { return; }
-  const now = Date.now();
-  // Sample across the directory rather than revisiting the same fresh keys.
   for (let i = 0, start = Math.floor(Math.random() * names.length); i < Math.min(MAX_KEYS, names.length); i++) {
     const name = names[(start + i) % names.length];
-    if (!name.endsWith('.json') && !name.endsWith('.lock')) continue;
+    if (/^[a-f0-9]{24}\.lock$/.test(name)) { reclaim(join(dir, name)); continue; }
+    if (!/^[a-f0-9]{24}\.json$/.test(name)) continue;
+    const key = name.slice(0, -5);
+    if (read(dir, key)) continue;
+    const release = await lock(dir, key, 0);
+    if (!release) continue;
     try {
       const path = join(dir, name);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) continue;
-      const stale = name.endsWith('.lock') ? now - info.mtimeMs > LOCK_STALE
-        : (() => { try { return JSON.parse(readFileSync(path, 'utf8')).expires < now; } catch { return true; } })();
-      if (stale) rmSync(path);
-    } catch { /* skip what we cannot judge */ }
+      if (!read(dir, key) && lstatSync(path).isFile()) unlinkSync(path);
+    } catch { /* already gone or unreadable */ }
+    finally { release(); }
   }
 }
 
@@ -102,20 +164,15 @@ export function hasRecallCandidates(root, identity) {
   if (state?.started && state.request === digest(identity.request)) return state.allowed.length > 0;
 }
 
-/** Session counters use the same atomic state files and expiry as requests. */
-export function readCaptureSession(root, host, session, agent) {
-  if (typeof session !== 'string' || !session || session.length > 2048) return undefined;
-  const location = locate(root, { host, session, agent, request: '' }, false);
-  const state = location && read(location.dir, location.key);
-  if (!state || typeof state.workUnits !== 'number') return undefined;
-  return { workUnits: Math.min(Math.max(state.workUnits, 0), 1_000_000), activated: state.activated === true, saved: state.saved === true };
-}
-
-export function updateCaptureSession(root, host, session, agent, mutate) {
-  if (typeof session !== 'string' || !session || session.length > 2048) return undefined;
-  return updateState(root, { host, session, agent, request: '' }, state => {
-    const next = mutate({ workUnits: state?.workUnits ?? 0, activated: state?.activated === true });
-    return next === false ? undefined : { ...state, ...next };
+/** Count work and decide whether to offer capture from the same locked session state. */
+export function updateCaptureSession(root, identity, mutate) {
+  return updateState(root, { ...identity, request: '' }, async state => {
+    const session = {
+      workUnits: Number.isFinite(state.workUnits) ? Math.min(Math.max(state.workUnits, 0), 1_000_000) : 0,
+      activated: state.activated === true,
+      saved: state.saved === true,
+    };
+    if (await mutate(session)) return { ...state, ...session };
   });
 }
 
@@ -124,21 +181,22 @@ export function updateCaptureSession(root, host, session, agent, mutate) {
  * record (or a blank one) and returns the next record, or undefined to skip saving.
  * Returns the saved record, or undefined when the update was skipped.
  */
-export function updateState(root, identity, mutate, { clean = false, create = true } = {}) {
+export async function updateState(root, identity, mutate, { create = true } = {}) {
   const location = locate(root, identity, create);
   if (!location) return undefined;
   const { dir, key } = location;
   const { host, session, request } = identity;
-  const release = lock(dir, key);
+  const release = await lock(dir, key);
   if (!release) return undefined;
   try {
+    const path = join(dir, `${key}.json`);
+    if (!stateWritable(path)) return undefined;
     const current = { ...blank(host, session, request), ...read(dir, key) };
     if (request && current.request && current.request !== digest(request)) return undefined;
-    const next = mutate(current);
+    const next = await mutate(current);
     if (!next) return undefined;
     next.expires = Date.now() + TTL;
-    write(dir, key, next);
-    if (clean) sweep(dir);
+    write(path, dir, key, next);
     return next;
   } catch {
     return undefined;

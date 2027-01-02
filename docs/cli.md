@@ -42,7 +42,7 @@ EOF
 | `--manual-only` | 禁用自动推送，包括作为他卡修正；仍可手动查找 |
 | `--need` | 标记为未解问题（kind: need） |
 
-**处境**（`--when` / `--not-when`）：
+**处境**（`--when` / `--not-when`）：只有 `same-failure-after-edit` 和 `revisit-file` 能触发自动提示。其余处境仍可用于 `--not-when` 排除，或用 `find --when` 手动查找；卡片里已有的这类 `when` 不再触发或提高自动提示的排名。
 
 | 处境名 | 触发条件 |
 | --- | --- |
@@ -85,7 +85,7 @@ node "$RA" list --all                  # 加上历史版本（含退役）
 node "$RA" find '缓存串值'             # 手动查找，单列匹配的草稿
 node "$RA" find --auto '缓存串值'      # 仅检查自动触发条件
 node "$RA" find --auto --error 'ECONNRESET'   # 模拟失败诊断
-node "$RA" find --auto --when edited-cleanly  # 模拟处境
+node "$RA" find --auto --when same-failure-after-edit  # 模拟自动触发
 node "$RA" show NAME                   # 最新版详情（含关联方法与引用）
 node "$RA" show NAME@N                 # 指定版本
 node "$RA" inspect NAME@N             # 查看草稿并预检
@@ -120,5 +120,7 @@ node "$RA" export NAME@N --to DIR      # 导出到普通目录（独立副本，
 ```sh
 node "$RA" usage
 ```
+
+默认不写用量日志。需要采集时，用 `REACTRELL_USAGE=1 pi` 启动 Pi，或让 Codex／Claude 的宿主进程带上 `REACTRELL_USAGE=1`，使 hook 继承它。`usage` 只读取日志，不开启采集；即使未设置变量，仍能读取已有日志并提示默认已关闭。
 
 `reads` 是读取事件数。新日志只统计结构化工具成功读取该版本的 `files/README.md`；`readsAfterHint` / `readsWithoutHint` 分别统计同一请求里先有提示和未见提示的读取，有记录时才输出。旧日志没有这一标记，继续计入总数，不补猜来源。读取不代表采用、有效或正确。

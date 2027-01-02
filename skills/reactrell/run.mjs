@@ -5,9 +5,9 @@ import { resolve } from 'node:path';
 import { distinguish } from './lab.mjs';
 import { assess } from './lib/assess.mjs';
 import { bytes, canonicalProjectPath, hash, requireThat, rootAt } from './lib/files.mjs';
-import { eligible, parseRef, rank, RELATIONS, SITUATIONS } from './lib/match.mjs';
+import { eligible, parseRef, rank, RELATIONS, RECALL_SITUATIONS, SITUATIONS } from './lib/match.mjs';
 import { withUpdates } from './lib/view.mjs';
-import { usageSummary } from './lib/usage.mjs';
+import { usageEnabled, usageSummary } from './lib/usage.mjs';
 import { Workshop } from './lib/workspace.mjs';
 
 const usage = `reActrell · run from the target project root, or add --project DIR
@@ -25,6 +25,7 @@ const usage = `reActrell · run from the target project root, or add --project D
   show NAME[@N]                verify snapshot and locate source, evidence and references
   list [--all]                 current cards and drafts, or all published revisions plus drafts
   SITUATION is one of: ${SITUATIONS.join(', ')}
+  Only ${RECALL_SITUATIONS.join(' and ')} can trigger automatic hints.
 
   Advanced: discard NAME@N --yes | retire NAME@N --note TEXT | mute NAME@N | unmute NAME@N
             export NAME@N [--to DIR] | usage | distinguish FILE|- | assess FILE|-
@@ -128,7 +129,9 @@ async function main([command, ...args]) {
     case 'mute': return workshop.hints(arg, true);
     case 'unmute': return workshop.hints(arg, false);
     case 'export': return workshop.exportMethod(arg, v.to);
-    case 'usage': return usageSummary(root);
+    case 'usage': return { ...await usageSummary(root), ...(!usageEnabled() && {
+      notice: 'Usage logging is off by default. Start Pi or the host hooks with REACTRELL_USAGE=1 to record new events; existing logs are still readable.',
+    }) };
     case 'find': {
       const paths = (await Promise.all((v.path ?? []).map(p => canonicalProjectPath(root, root, p)))).filter(Boolean);
       const situations = situationValues(v.when, '--when');

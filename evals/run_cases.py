@@ -193,7 +193,8 @@ def attempt(source, dest, arm, hidden, timeout, *, sheet_only=False):
     scratch.mkdir(exist_ok=True)
     env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
     env.pop('NODE_TEST_CONTEXT', None)
-    code, out, _, seconds = run(pi_command(arm, hidden, source.name, sheet_only=sheet_only), dest, timeout, env)
+    code, out, _, seconds = run(pi_command(arm, hidden, source.name, sheet_only=sheet_only), dest, timeout,
+                                dict(env, REACTRELL_USAGE='1'))
     prior = REPLAY if arm in REPLAY_ARMS else SEED if arm in ('seeded', 'passive') else None
     row = dict(pi_exit=code, seconds=seconds, **saved_methods(dest, prior))
     # An interrupted stream can end mid-event. Keep complete observations and the

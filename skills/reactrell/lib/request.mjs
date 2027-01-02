@@ -1,7 +1,7 @@
 /** Request-local observations. Only refs, hashes, flags and counters cross hook calls. */
 import { hash } from './files.mjs';
 import { CAPTURE_NOTE, formatHits, guideRef } from './hint.mjs';
-import { eligible, nearbyHint, rank } from './match.mjs';
+import { eligible, nearbyHint, rank, RECALL_SITUATIONS } from './match.mjs';
 import { CAPTURE_BATCH_THRESHOLD, HINT_BYTES, select } from './policy.mjs';
 import { incoming } from './view.mjs';
 
@@ -173,7 +173,7 @@ export class Request {
   flush({ prompt = false, offerCapture = true } = {}) {
     const state = this.state;
     const active = situations(state);
-    if (!prompt && active.length) this.collect({ situations: active });
+    if (!prompt && active.some(name => RECALL_SITUATIONS.includes(name))) this.collect({ situations: active });
     const records = this.records.filter(r => !r.card.not_when.some(name => active.includes(name)));
     const visible = new Map(records.map(r => [r.ref, r.card]));
     for (const { ref, score, diagnostic, via } of state.deferred) {

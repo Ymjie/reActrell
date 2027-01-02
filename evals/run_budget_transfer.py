@@ -99,7 +99,7 @@ def attempt(dest, history, ref, arm, max_tokens, max_rounds, timeout):
     env.pop('NODE_TEST_CONTEXT', None)
     cmd = pi_command('reactrell', True, TARGET, sheet_only=True)
     cmd[-1:-1] = ['--extension', ROOT / 'evals/budget_guard.mjs']
-    code, out, _, _ = run(cmd, dest, timeout, env)
+    code, out, _, _ = run(cmd, dest, timeout, dict(env, REACTRELL_USAGE='1'))
     marker = json.loads(marker_path.read_text()) if marker_path.is_file() else {}
     row = dict(arm=arm, pi_exit=code, guard=marker, **saved_methods(dest, ref))
     try:

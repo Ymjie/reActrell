@@ -6,7 +6,7 @@ import { Workshop } from '../skills/reactrell/lib/workspace.mjs';
 import { card, glob, nearbyHint, parseRef, rank } from '../skills/reactrell/lib/match.mjs';
 import { bytes, projectPath } from '../skills/reactrell/lib/files.mjs';
 import { recordUsageSync, usageSummary } from '../skills/reactrell/lib/usage.mjs';
-import { cli, cliInput, project, repo } from './util.mjs';
+import { cli, cliInput, exec, project, repo } from './util.mjs';
 
 async function draft(w, name, options, guide = 'A method with an explicit precondition.\n') {
   const d = await w.create(name, options);
@@ -273,7 +273,11 @@ test('situation triggers hint only in the named situation; negative triggers sup
   const r = [{ ref: 'coverage@1', card: guarded }];
   assert.deepEqual(rank(r, { automatic: true }), []);
   assert.deepEqual(rank(r, { automatic: true, situations: ['after-failure'] }), []);
-  assert.deepEqual(rank(r, { automatic: true, situations: ['edited-cleanly'] })[0].when, ['edited-cleanly']);
+  for (const name of ['after-failure', 'repeated-failure', 'edited-cleanly']) {
+    const broad = [{ ref: 'broad@1', card: card({ summary: 'Broad', when: [name] }) }];
+    assert.deepEqual(rank(broad, { automatic: true, situations: [name] }), []);
+    assert.deepEqual(rank(broad, { situations: [name] })[0].when, [name]);
+  }
   assert.deepEqual(rank(r, { automatic: true, situations: ['edited-cleanly', 'revisit-file'] }), []);
   assert.deepEqual(rank(r, { automatic: true, text: 'the accumulator 累计器', situations: ['edited-cleanly'] }), []);
   const manual = rank(r, { text: '累计器', situations: ['edited-cleanly'] })[0];
@@ -301,8 +305,8 @@ test('situations and negative triggers round-trip through the CLI and can be cle
   const find = async (...args) => (await cli(root, run, 'find', ...args)).matches;
   assert.deepEqual(await find('看看这次改动', '--auto'), []);
   await assert.rejects(find('--auto', '--when', 'wrapping-up'), /--when expects/);
-  assert.equal((await find('--auto', '--when', 'edited-cleanly'))[0].ref, 'coverage-need@1');
-  assert.equal((await find('看看这次改动', '--auto', '--when', 'edited-cleanly'))[0].ref, 'coverage-need@1');
+  assert.deepEqual(await find('--auto', '--when', 'edited-cleanly'), []);
+  assert.equal((await find('看看这次改动', '--when', 'edited-cleanly'))[0].ref, 'coverage-need@1');
   assert.deepEqual(await find('请演示怎么用', '--auto', '--when', 'edited-cleanly'), []);
   assert.deepEqual((await find('请演示怎么用', '--when', 'edited-cleanly'))[0].suppressedBy, ['演示']);
   await assert.rejects(cli(root, run, 'find', 'x', '--when', 'bored'), /--when expects/);
@@ -315,14 +319,27 @@ test('situations and negative triggers round-trip through the CLI and can be cle
 test('usage metadata records only hint and read events and refuses linked logs', async t => {
   const root = await project(t);
   const run = join(repo, 'skills/reactrell/run.mjs');
-  assert.deepEqual(await cli(root, run, 'usage'), { events: 0, unreadable: 0, refs: [] });
+  const summary = async value => JSON.parse((await exec(process.execPath, [run, 'usage'], {
+    cwd: root, env: { ...process.env, REACTRELL_USAGE: value },
+  })).stdout);
+  const previous = process.env.REACTRELL_USAGE;
+  t.after(() => { if (previous === undefined) delete process.env.REACTRELL_USAGE; else process.env.REACTRELL_USAGE = previous; });
+  delete process.env.REACTRELL_USAGE;
+  const logPath = join(root, '.actrell/usage.jsonl');
+  assert.equal(recordUsageSync(root, { event: 'hint', ref: 'a@1' }).recorded, false);
+  await assert.rejects(readFile(logPath), { code: 'ENOENT' });
+  const off = await summary('');
+  assert.equal(off.events, 0);
+  assert.match(off.notice, /off by default.*REACTRELL_USAGE=1/);
+  process.env.REACTRELL_USAGE = '1';
   recordUsageSync(root, { event: 'hint', ref: 'a@1', nearby: true, secret: 'never stored' });
   recordUsageSync(root, { event: 'read', ref: 'a@1', text: 'never stored either' });
   recordUsageSync(root, { event: 'hint', ref: 'a@1' });
   const log = await readFile(join(root, '.actrell/usage.jsonl'), 'utf8');
   assert.doesNotMatch(log, /never stored|secret/);
-  assert.deepEqual(await cli(root, run, 'usage'), { events: 3, unreadable: 0,
-    refs: [{ ref: 'a@1', hints: 2, nearby: 1, reads: 1 }] });
+  const enabled = await summary('1');
+  assert.deepEqual(enabled, { events: 3, unreadable: 0, refs: [{ ref: 'a@1', hints: 2, nearby: 1, reads: 1 }] });
+  assert.deepEqual(await summary(''), { ...enabled, notice: off.notice });
   assert.throws(() => recordUsageSync(root, { event: 'save', ref: 'a@1' }), /hint or read/);
   assert.throws(() => recordUsageSync(root, { event: 'hint', ref: 'A@1' }), /Expected/);
   assert.equal((await usageSummary(root)).refs.length, 1);
@@ -349,9 +366,10 @@ test('drafts link to related drafts on create and publish but never enter automa
   const same = await draft(w, 'cache-miss', { from: pending.draft, kind: 'method', summary: 'Cache entry missing on retry, revised' });
   // Same-name drafts are excluded; other topical drafts may still link.
   assert.ok(!same.relatedDrafts?.some(x => x.ref.startsWith('cache-miss@')));
-  // Publishing surfaces the draft link once, then the draft stays out of the catalog.
+  // Publishing also links topical same-kind drafts, without linking itself.
   const published = await w.publish(result.draft, 'Checked against a local fixture.');
-  assert.ok(!published.relatedDrafts || !published.relatedDrafts.some(x => x.ref === pending.draft));
+  assert.ok(published.relatedDrafts.some(x => x.ref === sibling.draft));
+  assert.ok(!published.relatedDrafts.some(x => x.ref === result.draft || x.ref === pending.draft));
   assert.deepEqual((await w.catalog()).records.map(r => r.ref).sort(), ['cache-miss@1', 'retry-backoff@1']);
   assert.equal(unrelated.draft.startsWith('unrelated@'), true);
   const { drafts } = await w.draftCatalog();

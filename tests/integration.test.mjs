@@ -303,10 +303,13 @@ test('published cards do not inherit prompt wording, task headings or successful
   assert.match((await begin('audit stock')).message.content, /audit@1/);
 });
 
-test('Pi recall preserves explicit situations, negative triggers and local usage metadata', async t => {
+test('Pi uses broad situations only for exclusions, and writes usage metadata only on opt-in', async t => {
   const { root, run } = await install(t, '--pi');
+  const previous = process.env.REACTRELL_USAGE;
+  t.after(() => { if (previous === undefined) delete process.env.REACTRELL_USAGE; else process.env.REACTRELL_USAGE = previous; });
+  delete process.env.REACTRELL_USAGE;
   await cliInput(root, run, '解释全部样本不等于穷尽全部解。', 'keep', 'coverage-need', '--need',
-    '--summary', '验收检查是否漏掉某类解', '--when', 'edited-cleanly');
+    '--summary', '验收检查是否漏掉某类解', '--when', 'edited-cleanly', '--when', 'after-failure', '--when', 'repeated-failure');
   await cliInput(root, run, '累计器结果必然依赖前序请求。', 'keep', 'accumulator', '--summary', '对比请求历史',
     '--on', '缓存串值', '--not-on', '累计器', '--signal', 'cacheRead', '--not-when', 'after-failure');
   const { default: extension } = await import(pathToFileURL(join(root, '.pi/extensions/reactrell/index.ts')));
@@ -327,17 +330,20 @@ test('Pi recall preserves explicit situations, negative triggers and local usage
   assert.equal(hooks.turn_end(boundary, ctx), undefined);
   await begin('调整路由');
   await hooks.tool_result(write, ctx);
-  const edited = hooks.turn_end(boundary, ctx);
-  assert.match(edited?.entries[0]?.content ?? '', /coverage-need@1.*"via":\["edited-cleanly"\]/);
-  await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 2;' }] } }, ctx);
-  assert.equal(hooks.turn_end(boundary, ctx), undefined, 'repeated edits do not trigger capture before the work threshold');
-
+  assert.deepEqual(hooks.turn_end(boundary, ctx).entries.map(e => e.customType), ['reactrell.capture']);
+  await begin('检查路由');
+  await hooks.tool_result(read, ctx);
+  assert.match(hooks.turn_end(boundary, ctx).entries[0].content, /accumulator@1.*cacheRead/);
   assert.equal(await begin('这里是累计器，缓存串值有问题'), undefined);
-  assert.equal((await begin('缓存串值有问题')).message.content.includes('accumulator@1'), true);
+  assert.match((await begin('缓存串值有问题')).message.content, /accumulator@1/);
+  const guide = { toolName: 'read', input: { path: '.actrell/history/accumulator/1/files/README.md' } };
+  await hooks.tool_result(guide, ctx);
+  await assert.rejects(readFile(join(root, '.actrell/usage.jsonl')), { code: 'ENOENT' });
 
-  const hinted = (await cli(root, run, 'usage')).refs.find(r => r.ref === 'coverage-need@1');
-  assert.deepEqual(hinted, { ref: 'coverage-need@1', hints: 1, nearby: 0, reads: 0 });
-  await hooks.tool_result({ toolName: 'read', input: { path: '.actrell/history/coverage-need/1/files/README.md' } }, ctx);
-  assert.equal((await cli(root, run, 'usage')).refs.find(r => r.ref === 'coverage-need@1').reads, 1);
+  process.env.REACTRELL_USAGE = '1';
+  assert.match((await begin('缓存串值有问题')).message.content, /accumulator@1/);
+  await hooks.tool_result(guide, ctx);
+  const { refs } = await cli(root, run, 'usage');
+  assert.deepEqual(refs, [{ ref: 'accumulator@1', hints: 1, nearby: 0, reads: 1, readsAfterHint: 1 }]);
   assert.doesNotMatch(await readFile(join(root, '.actrell/usage.jsonl'), 'utf8'), /路由|累计器|解释/);
 });
