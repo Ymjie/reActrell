@@ -1,5 +1,5 @@
 /** Map one Codex CLI hook event (stdin JSON) to an engine call. Codex 0.172.0. */
-import { onPrompt, onTool } from './engine.mjs';
+import { onPrompt, onStop, onTool } from './engine.mjs';
 
 const FILE_TOOLS = new Map([['read_file', 'read'], ['apply_patch', 'write'], ['Bash', 'shell'], ['shell', 'shell']]);
 
@@ -42,6 +42,10 @@ export async function handle(root, event, options) {
     if (!prompt) return undefined;
     return onPrompt(root, identity, prompt, options);
   }
+  if (name === 'Stop') {
+    if (event.stop_hook_active === true) return { continue: true };
+    return (await onStop(root, identity)) ?? { continue: true };
+  }
   if (name === 'PostToolUse') {
     if (typeof event.tool_name !== 'string' || !event.tool_name) return undefined;
     const tool = FILE_TOOLS.get(event.tool_name);
@@ -70,8 +74,9 @@ export async function handle(root, event, options) {
       });
     }
     return onTool(root, identity, observations, { ...options, context: true,
+      finish: { failedCount: Number(failed), command: tool === 'shell' },
       cwd: typeof event.cwd === 'string' ? event.cwd : root,
-      work: { id: typeof callId === 'string' ? callId : undefined, readOnly: tool === 'read' },
+      work: { id: typeof callId === 'string' ? callId : undefined, readOnly: tool === 'read' && !failed },
       results: failed ? [] : [response] });
   }
   return undefined;

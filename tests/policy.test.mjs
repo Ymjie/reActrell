@@ -32,8 +32,8 @@ test('replay is deterministic, exposes misses and counts the size of extra conte
   assert.equal(late.current.promptHints, 2);
   assert.equal(late.current.hints, 3);
   assert.equal(late.eager.notes, 0);
-  assert.equal(late.current.notes, 1);
-  assert.equal(late.current.timeline[3].capture, true);
+  assert.equal(late.current.notes, 0);
+  assert.equal(late.current.stop.reason, 'last-batch-failed');
   assert.equal(opened.eager.hintsAfterRead, 1);
   assert.equal(opened.current.hintsAfterRead, 0);
   assert.equal(opened.current.bytes, 0);

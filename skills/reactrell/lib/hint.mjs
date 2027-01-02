@@ -18,7 +18,11 @@ export function clip(text, edge = 24_000) {
   ];
 }
 
-export const CAPTURE_NOTE = 'reActrell · Active in this project. Before finishing non-trivial work in this session, if a transferable method or counterexample emerges, save it via the reactrell skill (`keep` to publish, `new` for a draft: Applies when / Minimal check / Skip when); otherwise ignore.';
+export const CAPTURE_NOTE = 'reActrell · Task complete. If a transferable method or counterexample emerged (not a one-off fix), save it via the reactrell skill (keep to publish, new for a draft: Applies when / Minimal check / Skip when); otherwise stop without extra commentary.';
+
+export function formatStopCapture(state) {
+  return state.opened.length ? `${CAPTURE_NOTE} If an opened guide missed a boundary or failed here, link it with --limits or --contradicts.` : CAPTURE_NOTE;
+}
 
 // Read only bounded text from host results. A receipt is a complete CLI JSON
 // line, not an inference from a tool name, command string, or directory diff.

@@ -22,10 +22,12 @@ async function main() {
   const event = await readStdin();
   if (!event || typeof event !== 'object') return;
   const { handle } = await import(mapper);
-  const text = await handle(root, event);
-  if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
-    hookEventName: event.hook_event_name, additionalContext: text,
-  } }));
+  const result = await handle(root, event);
+  if (!result) return;
+  const output = typeof result === 'string' ? { hookSpecificOutput: {
+    hookEventName: event.hook_event_name, additionalContext: result,
+  } } : result;
+  process.stdout.write(JSON.stringify(output));
 }
 
 main().catch(() => process.exit(0));

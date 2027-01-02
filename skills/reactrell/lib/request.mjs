@@ -1,8 +1,8 @@
 /** Request-local observations. Only refs, hashes, flags and counters cross hook calls. */
 import { hash } from './files.mjs';
-import { CAPTURE_NOTE, formatHits, guideRef } from './hint.mjs';
+import { formatHits, formatStopCapture, guideRef } from './hint.mjs';
 import { eligible, nearbyHint, rank, RECALL_SITUATIONS } from './match.mjs';
-import { CAPTURE_BATCH_THRESHOLD, HINT_BYTES, select } from './policy.mjs';
+import { CAPTURE_BATCH_THRESHOLD, evaluateStopCapture, select } from './policy.mjs';
 import { incoming } from './view.mjs';
 
 export const MAX_DEFERRED = 24;
@@ -13,7 +13,9 @@ const order = (a, b) => b.score - a.score || a.ref.localeCompare(b.ref);
 
 export function initialState() {
   return { hinted: [], opened: [], files: {}, failures: 0, edits: 0, checks: [], calls: [], deferred: [], deferredGuides: [], checksInBatch: [], promptLeads: [],
-    workUnits: 0, capturedInRequest: false, captureHintShown: false, workIds: [] };
+    workUnits: 0, capturedInRequest: false, captureHintShown: false, stopEvaluated: false, workIds: [],
+    lastBatchFailed: false, batchFailures: 0, batchFailedIds: [], backtracked: false, editCheckCycles: 0, awaitingCheck: false,
+    commandInBatch: false, editsInBatch: [], editedFiles: [], lastEditBatch: {} };
 }
 
 function situations(state) {
@@ -39,17 +41,10 @@ function remember(list, value, key) {
 }
 
 export class Request {
-  constructor(records, state = initialState(), policy = select, captureThreshold = CAPTURE_BATCH_THRESHOLD,
-    sessionCapture = state?.sessionCapture ?? { workUnits: 0, activated: false }) {
-    this.sessionCapture = sessionCapture ?? { workUnits: 0, activated: false };
-    this.sessionCapture.workUnits = Math.min(this.sessionCapture.workUnits ?? 0, 1_000_000);
-    this.sessionCapture.activated = this.sessionCapture.activated === true;
-    this.sessionCapture.saved = this.sessionCapture.saved === true;
+  constructor(records, state = initialState(), policy = select) {
     this.records = records;
     this.state = state;
     this.policy = policy;
-    this.captureThreshold = captureThreshold;
-    // Per-request flags persist in state; session counters accumulate across requests.
     this.pending = new Map();
     this.guides = new Set();
     this.explanation = { excludedAtStart: 0, observations: 0, duplicates: 0, skippedBoundaries: 0, handedOff: 0, decisions: [] };
@@ -80,15 +75,16 @@ export class Request {
   }
 
   // Only hosts with real batch boundaries provide a check identity here.
-  observe({ failed, diagnostic = [], path, read, wrote, source = '', check, callId }) {
+  observe({ failed, diagnostic = [], path, read, wrote, source = '', check, command = !!check, callId }) {
     const state = this.state;
-    if (typeof callId === 'string' && callId && callId.length <= 2048) {
-      const id = hash(callId);
+    const id = typeof callId === 'string' && callId && callId.length <= 2048 ? hash(callId) : undefined;
+    if (id) {
       if (state.calls.includes(id)) { this.explanation.duplicates++; return; }
       state.calls.push(id);
       if (state.calls.length > 2 * MAX_RECENT) state.calls.shift();
     }
     this.explanation.observations++;
+    if (command) state.commandInBatch = true;
     const knownCheck = /^[a-f0-9]{64}$/.test(check ?? '');
     if (!failed && knownCheck) {
       remember(state.checksInBatch, { check, keys: [] }, 'check');
@@ -96,6 +92,8 @@ export class Request {
     }
     if (failed) {
       state.failures++;
+      state.batchFailures++;
+      if (id && state.batchFailedIds.length < 2 * MAX_RECENT) state.batchFailedIds.push(id);
       const informative = diagnostic.some(part => part.trim());
       if (informative) this.collect({ diagnostic }, true);
       if (!knownCheck) return;
@@ -125,6 +123,10 @@ export class Request {
       if (!(key in state.files) && Object.keys(state.files).length >= 2 * MAX_RECENT) delete state.files[Object.keys(state.files)[0]];
       state.files[key] = Math.min(2, (state.files[key] ?? 0) + 1);
       state.edits++;
+      if (!state.editsInBatch.includes(key)) {
+        state.editsInBatch.push(key);
+        if (state.editsInBatch.length > MAX_RECENT) state.editsInBatch.shift();
+      }
     }
     this.collect({ paths: [path], source });
   }
@@ -137,15 +139,32 @@ export class Request {
       state.workIds.push(key);
       if (state.workIds.length > 2 * MAX_RECENT) state.workIds.shift();
     }
-    if (count) {
-      state.workUnits++;
-      this.sessionCapture.workUnits = Math.min(this.sessionCapture.workUnits + 1, 1_000_000);
-    }
+    if (count) state.workUnits++;
     return true;
   }
 
-  finishBatch() {
+  finishBatch({ failedCount = 0, command = false } = {}) {
     const state = this.state;
+    state.failures += Math.max(0, failedCount - state.batchFailures);
+    state.lastBatchFailed = !!(failedCount || state.batchFailures);
+    // A mixed batch has no internal order. It can close an earlier write
+    // phase or start a new one, but not do both in an alternating sequence.
+    const closedCheck = (command || state.commandInBatch) && state.awaitingCheck;
+    if (closedCheck) {
+      state.editCheckCycles++;
+      state.awaitingCheck = false;
+    } else if (state.editsInBatch.length) state.awaitingCheck = true;
+    for (const key of state.editsInBatch) {
+      if (Object.hasOwn(state.lastEditBatch, key) && state.lastEditBatch[key] < state.workUnits) state.backtracked = true;
+      state.editedFiles = state.editedFiles.filter(file => file !== key);
+      state.editedFiles.push(key);
+      state.lastEditBatch[key] = state.workUnits;
+      if (state.editedFiles.length > MAX_RECENT) delete state.lastEditBatch[state.editedFiles.shift()];
+    }
+    state.batchFailures = 0;
+    state.batchFailedIds = [];
+    state.commandInBatch = false;
+    state.editsInBatch = [];
     const before = state.committedEdits ?? 0;
     for (const entry of state.checksInBatch) {
       const previous = state.checks.find(other => other.check === entry.check);
@@ -170,7 +189,7 @@ export class Request {
     this.state.deferredGuides = [...new Set([...this.state.deferredGuides, ...this.guides])].slice(0, MAX_DEFERRED);
   }
 
-  flush({ prompt = false, offerCapture = true } = {}) {
+  flush({ prompt = false } = {}) {
     const state = this.state;
     const active = situations(state);
     if (!prompt && active.some(name => RECALL_SITUATIONS.includes(name))) this.collect({ situations: active });
@@ -202,17 +221,24 @@ export class Request {
       return { event: 'hint', ref, ...(nearby ? { nearby: true } : {}) };
     });
     const text = formatHits(hits);
-    let captureDecision = 'skipped';
-    if (!prompt && offerCapture && !this.sessionCapture.activated && !state.capturedInRequest && !state.captureHintShown && this.sessionCapture.workUnits >= this.captureThreshold) {
-      captureDecision = Buffer.byteLength(text ? `${text}\n\n${CAPTURE_NOTE}` : CAPTURE_NOTE) <= HINT_BYTES ? 'offered' : 'deferred-bytes';
-    }
-    const captureText = captureDecision === 'offered' ? CAPTURE_NOTE : undefined;
-    if (captureText) { state.captureHintShown = true; this.sessionCapture.activated = true; }
     // The exact recurrence is fresh evidence, not a sticky match on later tools.
     state.recurring = false;
     const stage = prompt ? 'prompt' : 'tools';
-    this.explanation.decisions.push({ stage, candidates: candidates.length, excluded, ...reasons, proposed: usage.length, capture: captureDecision });
+    this.explanation.decisions.push({ stage, candidates: candidates.length, excluded, ...reasons, proposed: usage.length });
     if (this.explanation.decisions.length > 8) this.explanation.decisions.shift();
-    return { hits, usage, text, captureText, reasons };
+    return { hits, usage, text, reasons };
+  }
+
+  stop(session, threshold = CAPTURE_BATCH_THRESHOLD, stopHookActive = false) {
+    const state = this.state;
+    if (state.stopEvaluated || stopHookActive) return;
+    const decision = evaluateStopCapture({ state, session, threshold, stopHookActive });
+    state.stopEvaluated = true;
+    session.lastTurnEditedFiles = [...state.editedFiles];
+    this.explanation.stop = decision;
+    if (decision.shouldCapture) {
+      state.captureHintShown = true;
+      return formatStopCapture(state);
+    }
   }
 }

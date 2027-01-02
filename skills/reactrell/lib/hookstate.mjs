@@ -8,6 +8,7 @@ import { initialState } from './request.mjs';
 
 const STATE = '.actrell/hook-state';
 const TTL = 24 * 60 * 60 * 1000;
+const SCHEMA = 3;
 const LOCK_WAIT = 8_000; // Leave headroom for the host's 10 s hook deadline.
 const LEGACY_LOCK_STALE = 60_000;
 const MAX_KEYS = 64;
@@ -106,7 +107,7 @@ async function lock(dir, key, wait = LOCK_WAIT) {
 function read(dir, key) {
   try {
     const data = JSON.parse(readRegular(join(dir, `${key}.json`)));
-    if (data?.schema === 2 && Number.isFinite(data.expires) && data.expires > Date.now()) return data;
+    if (data?.schema === SCHEMA && Number.isFinite(data.expires) && data.expires > Date.now()) return data;
   } catch { /* missing or unreadable */ }
 }
 
@@ -151,7 +152,7 @@ export async function sweepHookState(root) {
 
 export function blank(host, session, request) {
   return {
-    schema: 2, host, session: session ? digest(session) : '', request: request ? digest(request) : '',
+    schema: SCHEMA, host, session: session ? digest(session) : '', request: request ? digest(request) : '',
     expires: Date.now() + TTL, allowed: [], ...initialState(),
   };
 }
@@ -164,15 +165,12 @@ export function hasRecallCandidates(root, identity) {
   if (state?.started && state.request === digest(identity.request)) return state.allowed.length > 0;
 }
 
-/** Count work and decide whether to offer capture from the same locked session state. */
+/** Serialize a Stop decision and the previous-turn footprint in the same session. */
 export function updateCaptureSession(root, identity, mutate) {
   return updateState(root, { ...identity, request: '' }, async state => {
-    const session = {
-      workUnits: Number.isFinite(state.workUnits) ? Math.min(Math.max(state.workUnits, 0), 1_000_000) : 0,
-      activated: state.activated === true,
-      saved: state.saved === true,
-    };
-    if (await mutate(session)) return { ...state, ...session };
+    const session = { lastTurnEditedFiles: Array.isArray(state.lastTurnEditedFiles)
+      ? state.lastTurnEditedFiles.filter(key => typeof key === 'string' && /^[a-f0-9]{16}$/.test(key)).slice(-32) : [] };
+    if (await mutate(session)) return { schema: SCHEMA, host: state.host, session: state.session, request: '', ...session };
   });
 }
 

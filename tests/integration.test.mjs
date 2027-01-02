@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cli, cliInput, exec, project, repo } from './util.mjs';
@@ -121,6 +124,56 @@ test('Pi 1.12 discovers the installed Skill and command only in a trusted projec
     }
   });
 
+test('Pi 1.12 RPC settles a linear request without continuation and a backtrack with exactly one',
+  { skip: !process.env.REACTRELL_TEST_PI, timeout: 20000 }, async t => {
+    const { root } = await install(t, '--pi');
+    const agent = join(root, 'agent-dir');
+    await mkdir(agent);
+    const requests = [];
+    let toolPlan = [];
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push(messages);
+      const tool = toolPlan.shift();
+      const delta = tool ? { tool_calls: [{ index: 0, id: `call_${requests.length}`, type: 'function',
+        function: { name: 'write', arguments: JSON.stringify({ path: 'example.txt', content: tool }) } }] }
+        : { content: 'Finished.' };
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end(`data: ${JSON.stringify({ id: `scripted-${requests.length}`, object: 'chat.completion.chunk',
+        created: 1, model: 'scripted', choices: [{ index: 0, delta: { role: 'assistant', ...delta },
+          finish_reason: tool ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    await writeFile(join(agent, 'models.json'), JSON.stringify({ providers: { local: {
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'local-test',
+      models: [{ id: 'scripted' }],
+    } } }));
+    for (const [writes, expected] of [[['once'], 2], [['first', 'second'], 4]]) {
+      toolPlan = [...writes];
+      requests.length = 0;
+      const call = exec(process.env.REACTRELL_TEST_PI, ['--offline', '--approve', '--no-mcp', '--no-session',
+        '--agent-dir', agent, '--provider', 'local', '--model', 'scripted', '--mode', 'rpc'], { cwd: root, timeout: 15000 });
+      const output = createInterface({ input: call.child.stdout });
+      const events = [];
+      output.on('line', line => {
+        const event = JSON.parse(line);
+        events.push(event);
+        if (event.type === 'agent_settled') call.child.stdin.end();
+      });
+      call.child.stdin.write(JSON.stringify({ id: 'run', type: 'prompt', message: 'Run the offline fixture.' }) + '\n');
+      await call;
+      assert.ok(events.some(event => event.id === 'run' && event.success));
+      assert.equal(events.filter(event => event.type === 'agent_settled').length, 1);
+      assert.equal(requests.length, expected);
+      const reminded = requests.map(messages => JSON.stringify(messages).includes('reActrell · Task complete.'));
+      assert.deepEqual(reminded, expected === 2 ? [false, false] : [false, false, false, true]);
+    }
+  });
+
 test('installed Pi hooks suggest matching cards in a new run without executing, forcing turns, or changing results', async t => {
   const { root, run } = await install(t, '--pi');
   const draft = await cli(root, run, 'new', 'history-check', '--summary', 'Check request independence', '--on', '缓存串值',
@@ -188,8 +241,8 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   assert.equal(await begin('让报价接口快一点'), undefined);
   await hooks.tool_result({ ...readResult, input: { path: '../external.js' } }, ctx);
   await hooks.tool_result({ ...readResult, isError: true }, ctx);
-  const captureBoundary = hooks.turn_end(boundary, ctx);
-  assert.equal(captureBoundary?.entries.at(-1)?.customType, 'reactrell.capture');
+  assert.equal(hooks.turn_end(boundary, ctx), undefined);
+  assert.equal(hooks.agent_before_settle({ outcome: 'completed', entries: [] }, ctx), undefined);
 
   const bash = { toolName: 'bash', isError: true, input: { command: 'unused' },
     content: [{ type: 'text', text: 'RangeError: quota too small (private logs) cache.set(' }] };
@@ -330,7 +383,7 @@ test('Pi uses broad situations only for exclusions, and writes usage metadata on
   assert.equal(hooks.turn_end(boundary, ctx), undefined);
   await begin('调整路由');
   await hooks.tool_result(write, ctx);
-  assert.deepEqual(hooks.turn_end(boundary, ctx).entries.map(e => e.customType), ['reactrell.capture']);
+  assert.equal(hooks.turn_end(boundary, ctx), undefined);
   await begin('检查路由');
   await hooks.tool_result(read, ctx);
   assert.match(hooks.turn_end(boundary, ctx).entries[0].content, /accumulator@1.*cacheRead/);

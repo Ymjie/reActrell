@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { exec, project, repo, cliInput } from './util.mjs';
-import { CAPTURE_NOTE } from '../skills/reactrell/lib/hint.mjs';
 
 const installer = join(repo, 'install.mjs');
 const hookEntry = root => join(root, '.agents/skills/reactrell/hosts/hook.mjs');
@@ -59,11 +58,11 @@ function feedStdin(entry, input, ...args) {
 test('installer writes Codex hooks.json and Claude settings.json without touching unrelated keys', async t => {
   const { root } = await install(t, '--codex', '--claude');
   const codex = JSON.parse(await readFile(join(root, '.codex/hooks.json'), 'utf8'));
-  assert.deepEqual(Object.keys(codex.hooks).sort(), ['PostToolUse', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(codex.hooks).sort(), ['PostToolUse', 'Stop', 'UserPromptSubmit']);
   assert.equal(codex.hooks.UserPromptSubmit.length, 1);
   assert.ok(codex.hooks.UserPromptSubmit[0].hooks[0].command.startsWith(`node ${JSON.stringify(hookEntry(root))} codex`));
   const claude = JSON.parse(await readFile(join(root, '.claude/settings.json'), 'utf8'));
-  assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolBatch', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolBatch', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'UserPromptSubmit']);
   assert.ok(claude.hooks.PostToolUse[0].hooks[0].command.endsWith(' claude'));
   assert.equal(await readFile(join(root, '.claude/skills/reactrell/SKILL.md'), 'utf8'),
     await readFile(join(root, '.agents/skills/reactrell/SKILL.md'), 'utf8'));
@@ -173,8 +172,7 @@ test('failed shell output triggers error signatures only when failure is explici
     assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexOk : claudeOk)), '');
     const stateEvent = { hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'RangeError: quota too small', session_id: 's3', turn_id: 't1' };
     assert.equal(await feed(root, host, JSON.stringify(stateEvent)), '');
-    const last = await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail));
-    assert.equal(last ? parse(last) : undefined, host === 'claude' ? CAPTURE_NOTE : undefined);
+    assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail)), '');
   }
 });
 
@@ -185,7 +183,7 @@ test('state keys are isolated per host/session/request and never store plaintext
   await feed(root, 'codex', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 'codex-session', turn_id: 'turn-a' }));
   const dir = join(root, '.actrell/hook-state');
   const names = await readdir(dir);
-  assert.equal(names.filter(name => name.endsWith('.json')).length, 4); // request + session state per host
+  assert.equal(names.filter(name => name.endsWith('.json')).length, 2); // session footprints start at Stop
   for (const name of names) {
     const body = await readFile(join(dir, name), 'utf8');
     assert.doesNotMatch(body, /缓存串值|claude-session|codex-session|turn-a/);
@@ -221,8 +219,7 @@ test('command hooks fill idle budget from tool-only evidence and attribute manua
     const fail = () => tool('Bash', undefined, { is_error: true, output: 'private error' });
     assert.equal(await fail(), '');
     assert.match(parse(await tool(host === 'codex' ? 'apply_patch' : 'Write', 'src/private.js')), /scope@1/);
-    const last = await fail(); // the three-version hard cap does not grow
-    assert.equal(last ? parse(last) : undefined, host === 'claude' ? CAPTURE_NOTE : undefined);
+    assert.equal(await fail(), ''); // the three-version hard cap does not grow
     turn = 'second';
     await send({ hook_event_name: 'UserPromptSubmit', prompt: 'review' });
     const read = host === 'codex' ? 'read_file' : 'Read';

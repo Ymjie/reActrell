@@ -4,13 +4,21 @@ import { withUpdates } from './view.mjs';
 
 export const BUDGET = 3;
 export const HINT_BYTES = 4096;
-export const CAPTURE_BATCH_THRESHOLD = 3;
-export const CAPTURE_CALL_THRESHOLD = 5;
+export const CAPTURE_BATCH_THRESHOLD = 8;
+export const CAPTURE_CALL_THRESHOLD = 15;
 
-export function captureStatus(state, threshold) {
-  if (state?.capturedInRequest || state?.saved) return 'saved';
-  if (state?.activated || state?.captureHintShown) return 'active';
-  return `watching (${Math.min(state?.workUnits ?? 0, threshold)}/${threshold})`;
+export function evaluateStopCapture({ state, session, threshold, stopHookActive = false }) {
+  const skip = reason => ({ shouldCapture: false, reason });
+  const capture = reason => ({ shouldCapture: true, reason });
+  if (stopHookActive || state.captureHintShown) return skip('already-reviewed');
+  if (state.capturedInRequest) return skip('saved');
+  if (state.lastBatchFailed) return skip('last-batch-failed');
+  if (state.failures >= 1 && state.workUnits >= 2) return capture('friction-recovery');
+  if (state.backtracked) return capture('backtrack');
+  if (state.editCheckCycles >= 2) return capture('edit-check-loop');
+  if (session.lastTurnEditedFiles?.some(path => state.editedFiles?.includes(path))) return capture('cross-turn-revisit');
+  if (state.workUnits >= threshold) return capture('deep-effort');
+  return skip('linear');
 }
 const recurrence = 'same-failure-after-edit';
 const priority = hit => hit.correction ? 4 : hit.when?.includes(recurrence) ? 3 : hit.diagnostic ? 2 : 0;

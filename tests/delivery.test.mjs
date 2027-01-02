@@ -112,8 +112,7 @@ test('Pi sends an unseen correction after a guide read and rechecks its mute sta
   assert.equal(await begin(), undefined);
   await w.hints('limit@1', true);
   await open();
-  const captureOnly = end();
-  assert.deepEqual(captureOnly.entries.map(e => e.customType ?? e.type), ['reactrell.capture']);
+  assert.equal(end(), undefined);
 });
 
 test('Pi reads source text only when an eligible card uses a code signal', async t => {
@@ -142,9 +141,9 @@ test('Pi reads source text only when an eligible card uses a code signal', async
   await save('signal', { signals: ['cacheKey'] });
   assert.equal(await begin(), undefined);
   await events.tool_result(read, ctx);
-  const atThreshold = end().entries;
-  assert.deepEqual(refs(atThreshold[0].content), ['scope@1', 'signal@1']);
-  assert.equal(atThreshold[1].customType, 'reactrell.capture');
+  const entries = end().entries;
+  assert.deepEqual(refs(entries[0].content), ['scope@1', 'signal@1']);
+  assert.equal(entries.length, 1);
   assert.equal(samples, 1);
 });
 
@@ -158,10 +157,11 @@ test('Pi status and explanation never add model messages, including before the f
   await commands.reactrell.handler('explain', ctx);
   assert.match(notices.at(-1), /No trusted user request observed/);
   assert.equal(await events.before_agent_start({ messageType: 'user', prompt: 'do not retain me' }, ctx), undefined);
-  assert.match(statuses.at(-1), /cap watching \(0\/3\)/);
+  assert.match(statuses.at(-1), /cap standby/);
+  assert.equal(events.agent_before_settle({ outcome: 'completed', entries: [] }, ctx), undefined);
   assert.equal(events.agent_settled({}, ctx), undefined);
   await commands.reactrell.handler('explain', ctx);
-  assert.match(notices.at(-1), /capture: skipped/);
+  assert.match(notices.at(-1), /cap skipped \(linear\)/);
   assert.doesNotMatch(notices.at(-1), /do not retain me/);
   events.session_shutdown({}, ctx);
   assert.equal(statuses.at(-1), undefined);

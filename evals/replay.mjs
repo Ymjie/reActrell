@@ -22,7 +22,7 @@ function run(records, { prompt, steps }, baseline) {
     visible = context.records;
     return baseline ? eager(context) : select(context);
   });
-  function count({ hits, usage, text, captureText, reasons }, expected = []) {
+  function count({ hits, usage, text, reasons }, expected = []) {
     const shown = usage.map(event => event.ref);
     const seen = new Set([...request.state.hinted, ...request.state.opened]);
     metrics.hints += shown.length;
@@ -32,9 +32,8 @@ function run(records, { prompt, steps }, baseline) {
       metrics.missedUpdates += missing.length;
       if (missing.some(link => link.relation === 'contradicts')) metrics.unqualifiedContradictions++;
     }
-    if (captureText) metrics.notes++;
-    metrics.bytes += Buffer.byteLength([text, captureText].filter(Boolean).join('\n\n'));
-    metrics.timeline.push({ shown, missed: expected.filter(ref => !shown.includes(ref)), capture: !!captureText,
+    metrics.bytes += Buffer.byteLength(text ?? '');
+    metrics.timeline.push({ shown, missed: expected.filter(ref => !shown.includes(ref)),
       ...(reasons ? { reasons } : {}) });
   }
   count(request.start(prompt));
@@ -50,10 +49,18 @@ function run(records, { prompt, steps }, baseline) {
       count({ hits: [], usage: [] }, expect);
       continue;
     }
-    request.finishBatch();
     const completedWork = tools.some(tool => !(tool.read && isWorkshopPath(tool.path)));
     if (completedWork) request.completeWork();
-    count(request.flush({ offerCapture: !baseline && completedWork }), expect);
+    request.finishBatch();
+    count(request.flush(), expect);
+  }
+  if (!baseline) {
+    const captureText = request.stop({ lastTurnEditedFiles: [] });
+    if (captureText) {
+      metrics.notes++;
+      metrics.bytes += Buffer.byteLength(captureText);
+    }
+    metrics.stop = request.explanation.stop;
   }
   metrics.estimatedTokens = Math.ceil(metrics.bytes / 4);
   return metrics;

@@ -38,13 +38,13 @@ const HOSTS = {
     // wrapped: { "hooks": { "UserPromptSubmit": [...] } }. A flat event map is rejected as
     // "unknown field". Events inside use PascalCase names.
     config: '.codex/hooks.json',
-    events: ['UserPromptSubmit', 'PostToolUse'],
+    events: ['UserPromptSubmit', 'PostToolUse', 'Stop'],
     read: data => data.hooks ?? {},
     write: (data, hooks) => ({ ...data, hooks }),
   },
   claude: {
     config: '.claude/settings.json',
-    events: ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch'],
+    events: ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'Stop'],
     read: data => data.hooks ?? {},
     write: (data, hooks) => ({ ...data, hooks }),
   },
