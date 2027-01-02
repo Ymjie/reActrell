@@ -137,14 +137,14 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   const ctx = { cwd: root, isProjectTrusted: () => true,
     ui: { notify: value => notices.push(value), setStatus: (name, value) => statuses.push([name, value]) } };
   await hooks.session_start({}, ctx);
-  assert.deepEqual(statuses.at(-1), ['reactrell', 'reActrell · cards: 1 | drafts: 0 | recall: ready | capture: idle']);
+  assert.deepEqual(statuses.at(-1), ['reactrell', 'reActrell 1c·0d']);
   await commands.reactrell.handler('', ctx);
   assert.match(notices[0], /history-check@1/);
   const begin = (prompt, options = {}) => hooks.before_agent_start({ messageType: 'user', prompt }, { ...ctx, ...options });
   assert.equal(await begin('缓存串值', { isProjectTrusted: () => false }), undefined);
   assert.match((await begin('请看一下缓存串值')).message.content, /history-check@1/);
   assert.equal(await begin('让报价接口快一点'), undefined);
-  assert.match(statuses.at(-1)[1], /no match/);
+  assert.match(statuses.at(-1)[1], /^reActrell 1c·0d/);
   await commands.reactrell.handler('explain', ctx);
   assert.match(notices.at(-1), /tool observations: 0.*\nprompt: 0 candidates/);
   assert.doesNotMatch(notices.at(-1), /让报价接口快一点/);
@@ -158,7 +158,7 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   const result = hooks.turn_end(boundary, ctx);
   assert.equal(result.continue, undefined);
   assert.equal(result.entries[0], boundary.entries[0]);
-  assert.match(statuses.at(-1)[1], /1 hints handed off/);
+  assert.match(statuses.at(-1)[1], /↑1/);
   await commands.reactrell.handler('explain', ctx);
   assert.match(notices.at(-1), /1 handed off/);
   assert.doesNotMatch(notices.at(-1), /secretValue/);

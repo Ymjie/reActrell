@@ -31,8 +31,9 @@ export default function reactrell(pi: ExtensionAPI) {
   function statusText(current: NonNullable<typeof status>) {
     const request = current.request;
     const state = request?.state;
-    const capture = !request ? 'idle' : captureStatus({ ...sessionCapture, capturedInRequest: state?.capturedInRequest }, request.captureThreshold);
-    return `reActrell · cards: ${current.cards} | drafts: ${current.drafts} | recall: ${current.phase} | capture: ${capture}`;
+    const capture = !request ? '' : ` cap ${captureStatus({ ...sessionCapture, capturedInRequest: state?.capturedInRequest }, request.captureThreshold)}`;
+    const handed = current.request?.explanation.handedOff ? ` ↑${current.request.explanation.handedOff}` : '';
+    return `reActrell ${current.cards}c·${current.drafts}d${capture}${handed}`;
   }
 
   function redraw(ctx?: ExtensionContext) {
