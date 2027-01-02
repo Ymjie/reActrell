@@ -4,6 +4,12 @@ import { withUpdates } from './view.mjs';
 
 export const BUDGET = 3;
 export const HINT_BYTES = 4096;
+export const CAPTURE_BATCH_THRESHOLD = 3;
+export const CAPTURE_CALL_THRESHOLD = 5;
+
+export function capture(state, threshold) {
+  return !state.capturedInRequest && !state.captureHintShown && state.workUnits >= threshold;
+}
 const recurrence = 'same-failure-after-edit';
 const priority = hit => hit.correction ? 4 : hit.when?.includes(recurrence) ? 3 : hit.diagnostic ? 2 : 0;
 
@@ -11,7 +17,7 @@ function correctionOnly(hit, [{ relation, ...update }]) {
   return { ...update, via: [`${relation} ${hit.ref}`, hit.via[0]] };
 }
 
-export function select({ state, records, candidates, prompt, active }) {
+export function select({ state, records, candidates, prompt }) {
   const seen = new Set([...state.hinted, ...state.opened]);
   const available = records.filter(r => !seen.has(r.ref));
   const ranked = candidates.filter(hit => !seen.has(hit.ref)).sort((a, b) =>
@@ -44,7 +50,5 @@ export function select({ state, records, candidates, prompt, active }) {
       remaining--;
     }
   }
-  // Editing after a failure says nothing about whether the problem went away.
-  const note = !prompt && !state.nudged && !state.failures && active.includes('revisit-file');
-  return { hits, note, reasons };
+  return { hits, reasons };
 }

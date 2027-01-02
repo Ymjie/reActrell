@@ -43,6 +43,10 @@ export function projectPath(root, path) {
   return rel.split(sep).join('/');
 }
 
+export function isWorkshopPath(path) {
+  return path === '.actrell' || !!path?.startsWith('.actrell/');
+}
+
 // A tool may report an absolute path under an alias, or a path not on disk yet.
 // Resolve its nearest existing parent; do not treat a broken link as a missing path.
 export async function canonicalProjectPath(root, cwd, path) {

@@ -17,18 +17,18 @@ function keyOf(host, session, agent, request) {
   return digest([host, session ?? '', agent ?? '', request ?? ''].join('\0'));
 }
 
-function dirOf(root) {
-  try { if (!lstatSync(join(root, '.actrell')).isDirectory()) return undefined; }
-  catch { return undefined; }
+function locate(root, { host, session, agent, request }, create) {
+  const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
+  if (!valid(session) || !valid(request) || (agent !== undefined && !valid(agent))) return undefined;
   const dir = join(root, STATE);
-  try {
-    if (!lstatSync(dir).isDirectory()) return undefined;
-  } catch (e) {
-    if (e.code !== 'ENOENT') return undefined;
-    try { mkdirSync(dir, { recursive: false }); } catch (inner) { if (inner.code !== 'EEXIST') return undefined; }
-    try { if (!lstatSync(dir).isDirectory()) return undefined; } catch { return undefined; }
+  for (const path of [join(root, '.actrell'), dir]) {
+    if (create) {
+      try { mkdirSync(path); } catch (e) { if (e.code !== 'EEXIST') return undefined; }
+    }
+    try { if (!lstatSync(path).isDirectory()) return undefined; }
+    catch { return undefined; }
   }
-  return dir;
+  return { dir, key: keyOf(host, session, agent, request) };
 }
 
 // A session-scoped lock file. Wait up to 100 ms; reclaim a lock older than 60 s.
@@ -54,7 +54,7 @@ function lock(dir, name) {
 function read(dir, key) {
   try {
     const data = JSON.parse(readFileSync(join(dir, `${key}.json`), 'utf8'));
-    if (!data || data.schema !== 1 || data.expires < Date.now()) return undefined;
+    if (!data || data.schema !== 2 || data.expires < Date.now()) return undefined;
     return data;
   } catch { return undefined; }
 }
@@ -89,9 +89,17 @@ function sweep(dir) {
 
 export function blank(host, session, request) {
   return {
-    schema: 1, host, session: session ? digest(session) : '', request: request ? digest(request) : '',
+    schema: 2, host, session: session ? digest(session) : '', request: request ? digest(request) : '',
     expires: Date.now() + TTL, allowed: [], ...initialState(),
   };
+}
+
+// Atomic snapshots are enough for this I/O shortcut: the allowed set is fixed
+// at prompt start. The tool decision still restores and checks state under lock.
+export function hasRecallCandidates(root, identity) {
+  const location = locate(root, identity, false);
+  const state = location && read(location.dir, location.key);
+  if (state?.started && state.request === digest(identity.request)) return state.allowed.length > 0;
 }
 
 /**
@@ -99,12 +107,11 @@ export function blank(host, session, request) {
  * record (or a blank one) and returns the next record, or undefined to skip saving.
  * Returns the saved record, or undefined when the update was skipped.
  */
-export function updateState(root, { host, session, agent, request }, mutate, { clean = false } = {}) {
-  const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
-  if (!valid(session) || !valid(request) || (agent !== undefined && !valid(agent))) return undefined;
-  const dir = dirOf(root);
-  if (!dir) return undefined;
-  const key = keyOf(host, session, agent, request);
+export function updateState(root, identity, mutate, { clean = false, create = true } = {}) {
+  const location = locate(root, identity, create);
+  if (!location) return undefined;
+  const { dir, key } = location;
+  const { host, session, request } = identity;
   const release = lock(dir, key);
   if (!release) return undefined;
   try {

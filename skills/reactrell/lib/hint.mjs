@@ -1,5 +1,7 @@
 /** Stateless formatting shared by host adapters and offline replay. */
 import { join } from 'node:path';
+import { hash } from './files.mjs';
+import { parseRef } from './match.mjs';
 
 const GUIDE_READ = /^\.actrell\/history\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/([1-9]\d{0,8})\/files\/README\.md$/;
 
@@ -16,12 +18,41 @@ export function clip(text, edge = 24_000) {
   ];
 }
 
-export function keepNote(runner) {
-  const shellRunner = `'${runner.replaceAll("'", "'\\''")}'`;
-  return `reActrell · If this detour yielded a reusable method, keep it via stdin. Choose a narrow ` +
-    `--path, --signal, --error or --when; use --on only for a distinctive request phrase. Otherwise ignore.\n` +
-    `node ${shellRunner} keep NAME --summary '...' <<'RA_NOTE'\n` +
-    `Applies when / skip when: ...\nMinimal check: ...\nWhat would rule it out: ...\nRA_NOTE`;
+export const CAPTURE_NOTE = 'reActrell · Optional capture: if a transferable method or counterexample emerged, use the reactrell skill (`keep` to publish, `new` for a draft: Applies when / Minimal check / Skip when); otherwise ignore.';
+
+// Read only bounded text from host results. A receipt is a complete CLI JSON
+// line, not an inference from a tool name, command string, or directory diff.
+export function hasCaptureReceipt(root, result) {
+  const parts = [];
+  const add = value => {
+    if (typeof value === 'string') parts.push(value);
+    else if (Array.isArray(value)) for (const part of value.slice(0, 8)) {
+      if (typeof part === 'string') parts.push(part);
+      else if (typeof part?.text === 'string') parts.push(part.text);
+    }
+  };
+  add(result);
+  if (result && typeof result === 'object' && !Array.isArray(result)) {
+    for (const field of ['stdout', 'output', 'content', 'text']) add(result[field]);
+  }
+  let project;
+  for (const part of parts) for (const sample of clip(part)) {
+    if (!sample.includes('"reactrellCapture"')) continue;
+    project ??= hash(root);
+    for (const line of sample.split('\n')) {
+      const text = line.trim();
+      if (!text.startsWith('{') || !text.includes('"reactrellCapture"') || text.length > 24_000) continue;
+      try {
+        const { reactrellCapture: receipt, ref, draft, path } = JSON.parse(text);
+        if (receipt?.project !== project || !['keep', 'new', 'publish'].includes(receipt.operation)) continue;
+        const isDraft = receipt.operation === 'new';
+        const { name, version } = parseRef(isDraft ? draft : ref, true);
+        const expected = isDraft ? `.actrell/drafts/${name}/${version}` : `.actrell/history/${name}/${version}/files`;
+        if (path === expected) return true;
+      } catch { /* not a receipt */ }
+    }
+  }
+  return false;
 }
 
 function guide(ref) {

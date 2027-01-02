@@ -19,7 +19,7 @@ test('copy-only installation works from a different cwd and refuses to overwrite
   const installPi = await cli(repo, installer, root, '--pi');
   assert.deepEqual(installPi.installed, ['.pi/extensions/reactrell']);
   assert.deepEqual((await cli(repo, installer, root, '--pi')).installed, []);
-  assert.deepEqual(await cli(repo, run, 'list', '--project', root), { records: [], errors: [] });
+  assert.deepEqual(await cli(repo, run, 'list', '--project', root), { records: [], drafts: [], errors: [] });
   const skill = join(root, '.agents/skills/reactrell/SKILL.md');
   await writeFile(skill, 'Local change');
   await assert.rejects(cli(repo, installer, root, '--pi'), /Won't overwrite/);
@@ -137,7 +137,7 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   const ctx = { cwd: root, isProjectTrusted: () => true,
     ui: { notify: value => notices.push(value), setStatus: (name, value) => statuses.push([name, value]) } };
   await hooks.session_start({}, ctx);
-  assert.deepEqual(statuses.at(-1), ['reactrell', 'reActrell · 1 cards · ready']);
+  assert.deepEqual(statuses.at(-1), ['reactrell', 'reActrell · cards: 1 | drafts: 0 | recall: ready | capture: idle']);
   await commands.reactrell.handler('', ctx);
   assert.match(notices[0], /history-check@1/);
   const begin = (prompt, options = {}) => hooks.before_agent_start({ messageType: 'user', prompt }, { ...ctx, ...options });
@@ -302,7 +302,7 @@ test('published cards do not inherit prompt wording, task headings or successful
   assert.match((await begin('audit stock')).message.content, /audit@1/);
 });
 
-test('Pi hooks use situations, negative triggers, a one-time save note and local usage metadata', async t => {
+test('Pi recall preserves explicit situations, negative triggers and local usage metadata', async t => {
   const { root, run } = await install(t, '--pi');
   await cliInput(root, run, '解释全部样本不等于穷尽全部解。', 'keep', 'coverage-need', '--need',
     '--summary', '验收检查是否漏掉某类解', '--when', 'edited-cleanly');
@@ -329,19 +329,7 @@ test('Pi hooks use situations, negative triggers, a one-time save note and local
   const edited = hooks.turn_end(boundary, ctx);
   assert.match(edited?.entries[0]?.content ?? '', /coverage-need@1.*"via":\["edited-cleanly"\]/);
   await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 2;' }] } }, ctx);
-  const again = hooks.turn_end(boundary, ctx);
-  assert.equal(again.entries[0].customType, 'reactrell.note');
-  const note = again.entries[0].content;
-  assert.match(note, /--path, --signal, --error or --when/);
-  assert.doesNotMatch(note, /--file|NOTE\.md/);
-  const command = note.split('\n').slice(1).join('\n').replace('keep NAME', 'keep example');
-  assert.match(command, /<<'RA_NOTE'/);
-  const { stdout } = await exec('sh', ['-c', command], { cwd: root });
-  const kept = JSON.parse(stdout);
-  assert.match(await readFile(join(root, kept.path, 'README.md'), 'utf8'), /^Applies when \/ skip when:/);
-  await assert.rejects(readFile(join(root, 'NOTE.md')), { code: 'ENOENT' });
-  await hooks.tool_result({ toolName: 'edit', input: { path: 'src/route.js', edits: [{ newText: 'export const x = 3;' }] } }, ctx);
-  assert.equal(hooks.turn_end(boundary, ctx), undefined);
+  assert.equal(hooks.turn_end(boundary, ctx), undefined, 'repeated edits do not trigger capture before the work threshold');
 
   assert.equal(await begin('这里是累计器，缓存串值有问题'), undefined);
   assert.equal((await begin('缓存串值有问题')).message.content.includes('accumulator@1'), true);

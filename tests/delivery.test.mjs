@@ -121,7 +121,7 @@ test('Pi status and explanation never add model messages, including before the f
   piExtension({ on: (name, fn) => { events[name] = fn; }, registerCommand: (name, value) => { commands[name] = value; } });
   const ctx = { cwd: root, isProjectTrusted: () => true, ui: { setStatus: (_, text) => statuses.push(text), notify: text => notices.push(text) } };
   assert.equal(await events.session_start({}, ctx), undefined);
-  assert.match(statuses.at(-1), /0 cards.*ready/);
+  assert.match(statuses.at(-1), /cards: 0 .*drafts: 0 .*recall: ready .*capture: idle/);
   await commands.reactrell.handler('explain', ctx);
   assert.match(notices.at(-1), /No trusted user request observed/);
   assert.equal(await events.before_agent_start({ messageType: 'user', prompt: 'do not retain me' }, ctx), undefined);

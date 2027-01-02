@@ -18,22 +18,25 @@ export async function handle(root, event, options) {
     return onPrompt(root, identity, prompt, options);
   }
   if (name === 'PostToolUse') {
-    const tool = FILE_TOOLS[event?.tool_name];
-    if (!tool) return undefined;
+    if (typeof event.tool_name !== 'string' || !event.tool_name) return undefined;
+    const tool = FILE_TOOLS[event.tool_name];
     const input = event?.tool_input ?? {};
     const response = event?.tool_response ?? {};
     const failed = response?.is_error === true || response?.success === false;
     const path = typeof input.path === 'string' ? input.path
       : typeof input.file_path === 'string' ? input.file_path : undefined;
-    return onTool(root, identity, {
+    const callId = event.tool_use_id ?? event.tool_call_id;
+    return onTool(root, identity, tool ? {
       path, failed,
       read: tool === 'read' && !failed,
       wrote: tool === 'write' && !failed,
       source: tool === 'read' ? text(response.output ?? response.content)
         : typeof input.content === 'string' ? input.content : text(input.new_text),
       diagnostic: tool === 'shell' && failed ? [text(response.output ?? response.stderr)] : [],
-      callId: event.tool_use_id ?? event.tool_call_id,
-    }, { ...options, context: true });
+      callId,
+    } : undefined, { ...options, context: true,
+      work: { id: typeof callId === 'string' ? callId : undefined, readOnly: tool === 'read' },
+      results: failed ? [] : [event.tool_response] });
   }
   return undefined;
 }

@@ -31,8 +31,9 @@ test('replay is deterministic, exposes misses and counts the size of extra conte
   assert.equal(late.eager.promptHints, 3);
   assert.equal(late.current.promptHints, 2);
   assert.equal(late.current.hints, 3);
-  assert.equal(late.eager.notes, 1);
-  assert.equal(late.current.notes, 0);
+  assert.equal(late.eager.notes, 0);
+  assert.equal(late.current.notes, 1);
+  assert.equal(late.current.timeline[3].capture, true);
   assert.equal(opened.eager.hintsAfterRead, 1);
   assert.equal(opened.current.hintsAfterRead, 0);
   assert.equal(opened.current.bytes, 0);
@@ -54,7 +55,7 @@ test('diagnostics outrank a stronger path match, even with parallel tools and a 
   assert.equal(req.start('quote').hits.length, 2);
   req.observe(read);
   req.observe(failure);
-  assert.deepEqual(req.flush('ra').hits.map(h => h.ref), ['locale@1']);
+  assert.deepEqual(req.flush().hits.map(h => h.ref), ['locale@1']);
   assert.equal(req.observe(guide('locale')).afterHint, true);
   assert.doesNotMatch(JSON.stringify(req.state), /src|private|quote|Locale/);
 });
@@ -66,9 +67,9 @@ test('a dormant unrelated diagnostic does not block the last tool-only lead', ()
   const req = new Request([...initial, scope, unrelated]);
   assert.equal(req.start('quote').usage.length, 2);
   req.observe(read);
-  assert.deepEqual(req.flush('ra').usage.map(hit => hit.ref), ['scope@1']);
+  assert.deepEqual(req.flush().usage.map(hit => hit.ref), ['scope@1']);
   req.observe({ failed: true, diagnostic: ['OtherProjectError'] });
-  assert.deepEqual(req.flush('ra').usage, []);
+  assert.deepEqual(req.flush().usage, []);
   assert.equal(req.explanation.decisions.at(-1).budget, 1);
 });
 
@@ -82,7 +83,7 @@ test('rendered candidates stay within the byte cap without separating an old cla
   assert.ok(Buffer.byteLength(full.text) <= HINT_BYTES);
   assert.deepEqual(full.usage.map(({ ref }) => ref), ['a@1', 'b@1']);
   req.observe(guide('c'));
-  const corrected = req.flush('ra');
+  const corrected = req.flush();
   assert.deepEqual(corrected.usage.map(({ ref }) => ref), ['d@1']);
   assert.match(corrected.text, /contradicts c@1/);
 });
@@ -93,7 +94,7 @@ test('a read cancels pending suggestions, not unrelated attachments or a differe
   assert.equal(req.observe(guide('a')).afterHint, false);
   assert.equal(req.observe({ ...guide('b'), path: guide('b').path.replace('README.md', 'file.js') }), undefined);
   req.observe({ ...guide('c'), path: guide('c').path.replace('/1/', '/2/') });
-  assert.deepEqual(req.flush('ra').hits.map(h => h.ref), ['b@1', 'c@1']);
+  assert.deepEqual(req.flush().hits.map(h => h.ref), ['b@1', 'c@1']);
 });
 
 test('same-failure-after-edit needs a matching nonempty diagnostic separated by a successful project edit', () => {
@@ -104,7 +105,7 @@ test('same-failure-after-edit needs a matching nonempty diagnostic separated by 
   const hasRetry = (req, ...tools) => {
     tools.forEach(tool => req.observe(tool));
     req.finishBatch();
-    return req.flush('ra').usage.some(({ ref }) => ref === 'rethink@1');
+    return req.flush().usage.some(({ ref }) => ref === 'rethink@1');
   };
   for (const middle of [read, { ...edit, failed: true }, { ...edit, path: '.actrell/drafts/card' }, edit]) {
     const req = new Request(records);
@@ -174,13 +175,13 @@ test('a single slot favors counterevidence and batch exclusions apply to indirec
   const req = new Request(records);
   req.start('quote');
   req.observe(failure);
-  const last = req.flush('ra');
+  const last = req.flush();
   assert.deepEqual(last.hits.map(hit => hit.ref), ['z@1']);
   assert.deepEqual(last.hits[0].via, ['contradicts base@1', 'Locale mismatch']);
   assert.equal(req.state.hinted.length, 3);
   const guarded = new Request(records.filter(r => r.ref !== 'z@1'));
   guarded.observe(failure);
-  assert.equal(guarded.flush('ra').hits[0].updates, undefined);
+  assert.equal(guarded.flush().hits[0].updates, undefined);
 });
 
 test('one-hop views on the board/kiosk cards require an explicit link and respect exclusions', async () => {

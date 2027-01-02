@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { exec, project, repo, cliInput } from './util.mjs';
+import { CAPTURE_NOTE } from '../skills/reactrell/lib/hint.mjs';
 
 const installer = join(repo, 'install.mjs');
 const hookEntry = root => join(root, '.agents/skills/reactrell/hosts/hook.mjs');
@@ -32,7 +33,7 @@ async function feed(root, host, input, { cwd, env, batch = true } = {}) {
   const result = await callHook(root, host, input, { cwd, env });
   if (host !== 'claude' || !batch || event?.hook_event_name !== 'PostToolUse') return result;
   assert.equal(result, '');
-  return callHook(root, host, JSON.stringify({ ...event, hook_event_name: 'PostToolBatch' }), { cwd, env });
+  return callHook(root, host, JSON.stringify({ ...event, hook_event_name: 'PostToolBatch', tool_calls: [event] }), { cwd, env });
 }
 
 async function callHook(root, host, input, { cwd, env } = {}) {
@@ -143,7 +144,8 @@ test('failed shell output triggers error signatures only when failure is explici
     assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexOk : claudeOk)), '');
     const stateEvent = { hook_event_name: 'PostToolUseFailure', tool_name: 'Bash', error: 'RangeError: quota too small', session_id: 's3', turn_id: 't1' };
     assert.equal(await feed(root, host, JSON.stringify(stateEvent)), '');
-    assert.equal(await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail)), '');
+    const last = await feed(root, host, JSON.stringify(host === 'codex' ? codexFail : claudeFail));
+    assert.equal(last ? parse(last) : undefined, host === 'claude' ? CAPTURE_NOTE : undefined);
   }
 });
 
@@ -189,7 +191,8 @@ test('command hooks fill idle budget from tool-only evidence and attribute manua
     const fail = () => tool(host === 'codex' ? 'shell' : 'Bash', undefined, { is_error: true, output: 'private error' });
     assert.equal(await fail(), '');
     assert.match(parse(await tool(host === 'codex' ? 'apply_patch' : 'Write', 'src/private.js')), /scope@1/);
-    assert.equal(await fail(), ''); // the three-version hard cap does not grow
+    const last = await fail(); // the three-version hard cap does not grow
+    assert.equal(last ? parse(last) : undefined, host === 'claude' ? CAPTURE_NOTE : undefined);
     turn = 'second';
     await send({ hook_event_name: 'UserPromptSubmit', prompt: 'review' });
     const read = host === 'codex' ? 'read_file' : 'Read';

@@ -39,6 +39,7 @@ EOF
 | `--contradicts NAME@N` | 提供针对指定版本的反证 |
 | `--resolves NAME@N` | 方法给出某个 `need` 的解答，不自动关闭它 |
 | `--nearby` | 允许弱线索（仅无明确命中时） |
+| `--manual-only` | 禁用自动推送，包括作为他卡修正；仍可手动查找 |
 | `--need` | 标记为未解问题（kind: need） |
 
 **处境**（`--when` / `--not-when`）：
@@ -53,13 +54,15 @@ EOF
 
 ---
 
-### new / publish — 多文件或修订版本
+### new / publish — 待验证草稿、多文件或修订版本
 
 ```sh
 node "$RA" new NAME --summary '描述' [选项]
 # 编辑 .actrell/drafts/NAME/N/
 node "$RA" publish NAME@N --note '实测证据与局限'
 ```
+
+还未验证时用 `new`，可加 `--file NOTE.md` 或 `--file -`（从 stdin 读取）一次写入正文。不需要为草稿配置触发器。结论明确后再发布；没有自动线索的已发布版本仅供手动查找。
 
 `new --from NAME@N` 复制已有版本的文件到草稿，可用来修订或派生新方法。关系可重复，必须指向确切的已发布版本，随草稿继承；用 `--clear limits` 等清除。若只想补充限制而不复制原文，可直接保存一条新方法：
 
@@ -77,9 +80,9 @@ node "$RA" show coverage@1  # 查看 updates 和历史反向关系 relations
 ## 查看与查找
 
 ```sh
-node "$RA" list                        # 列出所有活跃版本
-node "$RA" list --all                  # 包含退役版本
-node "$RA" find '缓存串值'             # 手动查找
+node "$RA" list                        # 活跃版本，另列待发布草稿
+node "$RA" list --all                  # 加上历史版本（含退役）
+node "$RA" find '缓存串值'             # 手动查找，单列匹配的草稿
 node "$RA" find --auto '缓存串值'      # 仅检查自动触发条件
 node "$RA" find --auto --error 'ECONNRESET'   # 模拟失败诊断
 node "$RA" find --auto --when edited-cleanly  # 模拟处境

@@ -33,7 +33,7 @@ function situationList(values, label) {
 
 export function card(data) {
   requireThat(data && typeof data === 'object' && !Array.isArray(data), 'Expected a card object');
-  const { kind = 'method', summary, on = [], paths = [], signals = [], errors = [], avoid = '', uses = [], nearby, from,
+  const { kind = 'method', summary, on = [], paths = [], signals = [], errors = [], avoid = '', uses = [], nearby, manual_only: manualOnly, from,
     when = [], not_on: notOn = [], not_when: notWhen = [], ...links } = data;
   const invalid = Object.keys(links).filter(key => !RELATIONS.includes(key));
   requireThat(!invalid.length, `Unknown card fields: ${invalid.join(', ')}`);
@@ -58,6 +58,10 @@ export function card(data) {
   if (nearby !== undefined) {
     requireThat(typeof nearby === 'boolean', 'nearby must be a boolean');
     if (nearby) result.nearby = true;
+  }
+  if (manualOnly !== undefined) {
+    requireThat(typeof manualOnly === 'boolean', 'manual_only must be a boolean');
+    if (manualOnly) result.manual_only = true;
   }
   if (from !== undefined) result.from = from;
   for (const ref of from === undefined ? result.uses : [from, ...result.uses]) parseRef(ref, true);
@@ -157,10 +161,16 @@ function codeMatcher(parts, terms) {
   return term => matches.has(term);
 }
 
+// Explicit situation and relation declarations are also automatic cues.
+export function canSuggest(c) {
+  return !c.manual_only && !!(c.nearby || c.on?.length || c.paths?.length || c.signals?.length || c.errors?.length ||
+    c.when?.length || RELATIONS.some(relation => c[relation]?.length));
+}
+
 /** Apply prompt exclusions once, without retaining user text across tool events. */
 export function eligible(records, text = '', situations = []) {
   const contains = matcher(fold(text.slice(0, 16000)));
-  return records.filter(({ card }) => !card.not_on?.some(contains) && !card.not_when?.some(name => situations.includes(name)));
+  return records.filter(({ card }) => !card.manual_only && !card.not_on?.some(contains) && !card.not_when?.some(name => situations.includes(name)));
 }
 
 /** Explicit triggers, plus fuzzy words for manual lookup. */
@@ -174,6 +184,7 @@ export function rank(records, { text = '', paths = [], pathPatterns = [], source
   const active = new Set(situations);
   const results = [];
   for (const { ref, card: c } of records) {
+    if (automatic && c.manual_only) continue;
     // Negative triggers remove a card from automatic hints; manual lookup still
     // shows it, flagged, so the condition can be judged by the caller.
     const blockedBy = [...(c.not_on ?? []).filter(prompt), ...(c.not_when ?? []).filter(name => active.has(name))];
@@ -205,7 +216,7 @@ export function nearbyHint(records, prompt, { situations = [] } = {}) {
   const active = new Set(situations);
   const hits = [];
   for (const { ref, card: c } of records) {
-    if (!c.nearby || c.kind !== 'method') continue;
+    if (c.manual_only || !c.nearby || c.kind !== 'method') continue;
     if ((c.not_on ?? []).some(contains) || (c.not_when ?? []).some(name => active.has(name))) continue;
     // One contiguous Han span in a card is one clue, even if several of its
     // bigrams match. Separate concepts with whitespace or punctuation in the card.

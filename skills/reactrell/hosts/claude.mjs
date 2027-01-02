@@ -1,5 +1,6 @@
 /** Map Claude Code 2.1.358 hook events (stdin JSON) to the shared engine. */
 import { onPrompt, onTool } from './engine.mjs';
+import { canonicalProjectPath, isWorkshopPath } from '../lib/files.mjs';
 import { checkKey } from '../lib/request.mjs';
 
 const FILE_TOOLS = { Read: 'read', Write: 'write', Edit: 'write', Bash: 'shell' };
@@ -18,7 +19,18 @@ export async function handle(root, event, options) {
     if (!prompt) return undefined;
     return onPrompt(root, identity, prompt, options);
   }
-  if (name === 'PostToolBatch') return onTool(root, identity, undefined, { ...options, context: true, finish: true });
+  if (name === 'PostToolBatch') {
+    const tools = Array.isArray(event.tool_calls) ? event.tool_calls : [];
+    const ids = tools.map(call => call?.tool_use_id);
+    const onlyWorkshopReads = tools.length > 0 && tools.every(call => call?.tool_name === 'Read') &&
+      (await Promise.all(tools.map(call => canonicalProjectPath(root, root, call.tool_input?.file_path)))).every(isWorkshopPath);
+    const work = tools.length ? {
+      id: ids.every(id => typeof id === 'string' && id) ? JSON.stringify(ids.sort()) : undefined, count: !onlyWorkshopReads,
+    } : undefined;
+    const results = tools.filter(call => call && call.is_error !== true && call.is_interrupt !== true && call.tool_response?.is_error !== true)
+      .map(call => call.tool_response);
+    return onTool(root, identity, undefined, { ...options, context: true, finish: true, work, results });
+  }
   if (name === 'PostToolUse' || name === 'PostToolUseFailure') {
     const tool = FILE_TOOLS[event?.tool_name];
     if (!tool || event.is_interrupt === true) return undefined;
@@ -35,7 +47,7 @@ export async function handle(root, event, options) {
       diagnostic: tool === 'shell' && failed ? [text(event?.error ?? response.stderr ?? response.output ?? response)] : [],
       check: tool === 'shell' ? checkKey('claude', input.command) : undefined,
       callId: event.tool_use_id,
-    }, { ...options, context: false });
+    }, { ...options, context: false, results: failed ? [] : [event.tool_response] });
   }
   return undefined;
 }

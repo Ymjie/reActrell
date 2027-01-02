@@ -1,13 +1,17 @@
 /** Only this adapter knows about Pi. No provider calls, shell commands or project imports. */
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { fileURLToPath } from 'node:url';
-import { canonicalProjectPath, rootAt } from '../lib/files.mjs';
-import { clip, guideRef } from '../lib/hint.mjs';
+import { canonicalProjectPath, isWorkshopPath, rootAt } from '../lib/files.mjs';
+import { clip, guideRef, hasCaptureReceipt } from '../lib/hint.mjs';
 import { checkKey, Request } from '../lib/request.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 
-const runner = fileURLToPath(new URL('../run.mjs', import.meta.url));
+async function inventory(workshop: Workshop, { hints = true } = {}) {
+  const [{ records, errors }, pending] = await Promise.all([
+    workshop.catalog({ hints }), workshop.draftCatalog().catch(() => ({ drafts: [], errors: ['draft inventory unavailable'] })),
+  ]);
+  return { records, errors: errors.length + pending.errors.length, drafts: pending.drafts };
+}
 
 // Only the text already returned to the model, not structured/full-output data,
 // spool files, shell commands, or content from any additional reads.
@@ -16,26 +20,33 @@ function returnedText(content: { type: string; text?: string }[] = []) {
 }
 
 export default function reactrell(pi: ExtensionAPI) {
-  let project: { root: string; cwd: string; request: Request } | undefined;
+  let project: { root: string; cwd: string; request: Request; workshopReads: Set<string> } | undefined;
   const sameCwd = (cwd: string) => project && (project.cwd === cwd || project.root === cwd);
   let generation = 0;
-  let status: { cwd: string; cards: number; errors: number; phase: string; stats?: Request['explanation'] } | undefined;
+  let status: { cwd: string; cards: number; drafts: number; errors: number; phase: string; request?: Request } | undefined;
   function reset() { project = undefined; generation++; }
+
+  function statusText(current: NonNullable<typeof status>) {
+    const request = current.request;
+    const state = request?.state;
+    const capture = !request || !state ? 'idle' : state.capturedInRequest ? 'saved' : state.captureHintShown ? 'offered'
+      : `watching (${state.workUnits}/${request.captureThreshold})`;
+    return `reActrell · cards: ${current.cards} | drafts: ${current.drafts} | recall: ${current.phase} | capture: ${capture}`;
+  }
 
   function redraw(ctx?: ExtensionContext) {
     if (!ctx?.ui.setStatus) return;
     if (!ctx.isProjectTrusted() || status?.cwd !== ctx.cwd) { ctx.ui.setStatus('reactrell', undefined); return; }
-    ctx.ui.setStatus('reactrell', `reActrell · ${status.cards} cards · ${status.phase}`);
+    ctx.ui.setStatus('reactrell', statusText(status));
   }
 
-  function report(ctx: ExtensionContext, request: Request, usage: { event: string; ref: string }[], note?: string) {
+  function report(ctx: ExtensionContext, request: Request, usage: { event: string; ref: string }[]) {
     const stats = request.explanation;
     stats.handedOff += usage.length;
-    stats.notes += Number(!!note);
     usage.forEach(use);
-    if (!status || status.stats !== stats) return;
+    if (status?.request !== request) return;
     const last = stats.decisions.at(-1);
-    if (stats.handedOff || stats.notes) status.phase = `${stats.handedOff} hints${stats.notes ? ' + save note' : ''} handed off`;
+    if (stats.handedOff) status.phase = `${stats.handedOff} hints handed off`;
     else if (!status.cards) status.phase = status.errors ? 'unreadable library' : 'empty library';
     else if (last?.budget || last?.reserved || last?.bytes) status.phase = 'budget held';
     else if (stats.excludedAtStart === status.cards || last?.excluded) status.phase = 'excluded';
@@ -49,7 +60,7 @@ export default function reactrell(pi: ExtensionAPI) {
   }
 
   pi.registerCommand('reactrell', {
-    description: 'List project methods or explain the last request (/reactrell explain)',
+    description: 'List project methods and drafts or explain the last request (/reactrell explain)',
     async handler(args, ctx) {
       if (!ctx.isProjectTrusted()) {
         ctx.ui.notify('reActrell: this project is not trusted.', 'warning');
@@ -57,23 +68,27 @@ export default function reactrell(pi: ExtensionAPI) {
       }
       if (args.trim() === 'explain') {
         const current = status?.cwd === ctx.cwd ? status : undefined;
-        const stats = current?.stats;
+        const stats = current?.request?.explanation;
         ctx.ui.notify(current ? [
-          `reActrell · ${current.cards} enabled cards · ${current.phase}${current.errors ? ` · ${current.errors} unreadable` : ''}`,
+          `${statusText(current)}${current.errors ? ` · ${current.errors} unreadable` : ''}`,
           ...(stats ? [
             `Prompt exclusions: ${stats.excludedAtStart}; tool observations: ${stats.observations}; duplicates: ${stats.duplicates}; skipped delivery boundaries: ${stats.skippedBoundaries}.`,
-            ...stats.decisions.map(d => `${d.stage}: ${d.candidates} candidates; ${d.excluded} excluded; ${d.seen ?? 0} already seen; ${d.reserved ?? 0} held; ${(d.budget ?? 0) + (d.bytes ?? 0)} over budget; ${d.proposed} handed off.`),
+            ...stats.decisions.map(d => `${d.stage}: ${d.candidates} candidates; ${d.excluded} excluded; ${d.seen ?? 0} already seen; ${d.reserved ?? 0} held; ${(d.budget ?? 0) + (d.bytes ?? 0)} over budget; ${d.proposed} handed off; capture: ${d.capture}.`),
             'Handoff means submitted to Pi, not verified model receipt or use.',
           ] : ['No trusted user request observed in this session.']),
         ].join('\n') : 'reActrell: no request status for this project.', 'info');
         return;
       }
       try {
-        const { records, errors } = await new Workshop(await rootAt(ctx.cwd)).catalog();
-        const lines = records.slice(0, 12).map(({ ref, card }) => `${ref} · ${card.summary}`);
-        if (records.length > lines.length) lines.push(`${records.length - lines.length} more; use the CLI list command.`);
-        if (errors.length) lines.push(`${errors.length} unreadable records; use the CLI list command for details.`);
-        ctx.ui.notify(lines.join('\n') || 'reActrell: no published methods or open questions in this project.', errors.length ? 'warning' : 'info');
+        const { records, drafts, errors } = await inventory(new Workshop(await rootAt(ctx.cwd)), { hints: false });
+        const lines = [
+          ...records.slice(0, 12).map(({ ref, card }) => `${ref} · ${card.summary}`),
+          ...drafts.slice(0, 12).map(({ ref, card }) => `[draft] ${ref} · ${card.summary}`),
+        ];
+        const more = records.length + drafts.length - lines.length;
+        if (more) lines.push(`${more} more; use the CLI list command.`);
+        if (errors) lines.push(`${errors} unreadable records; use the CLI list command for details.`);
+        ctx.ui.notify(lines.join('\n') || 'reActrell: no published cards or drafts in this project.', errors ? 'warning' : 'info');
       } catch {
         ctx.ui.notify('reActrell: could not read the project; use the CLI list command for details.', 'warning');
       }
@@ -84,12 +99,12 @@ export default function reactrell(pi: ExtensionAPI) {
     if (!ctx.isProjectTrusted()) { redraw(ctx); return; }
     const current = generation;
     try {
-      const { records, errors } = await new Workshop(await rootAt(ctx.cwd)).catalog({ hints: true });
+      const { records, errors, drafts } = await inventory(new Workshop(await rootAt(ctx.cwd)));
       if (current !== generation) return;
-      status = { cwd: ctx.cwd, cards: records.length, errors: errors.length, phase: 'ready' };
+      status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready' };
     } catch {
       if (current !== generation) return;
-      status = { cwd: ctx.cwd, cards: 0, errors: 1, phase: 'unavailable' };
+      status = { cwd: ctx.cwd, cards: 0, drafts: 0, errors: 1, phase: 'unavailable' };
     }
     redraw(ctx);
   });
@@ -100,17 +115,17 @@ export default function reactrell(pi: ExtensionAPI) {
     const current = generation;
     try {
       const root = await rootAt(ctx.cwd);
-      const { records, errors } = await new Workshop(root).catalog({ hints: true });
+      const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation || !ctx.isProjectTrusted()) return;
-      project = { root, cwd: ctx.cwd, request: new Request(records) };
-      status = { cwd: ctx.cwd, cards: records.length, errors: errors.length, phase: 'ready', stats: project.request.explanation };
+      project = { root, cwd: ctx.cwd, request: new Request(records), workshopReads: new Set() };
+      status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready', request: project.request };
       const { text, usage } = project.request.start(event.prompt);
       report(ctx, project.request, usage);
       if (text) return { message: { customType: 'reactrell.candidates', display: true, content: text } };
     } catch {
       if (current !== generation) return;
       reset();
-      status = { cwd: ctx.cwd, cards: 0, errors: 1, phase: 'unavailable' };
+      status = { cwd: ctx.cwd, cards: 0, drafts: 0, errors: 1, phase: 'unavailable' };
       redraw(ctx);
     }
   });
@@ -118,6 +133,22 @@ export default function reactrell(pi: ExtensionAPI) {
   pi.on('tool_result', async (event, ctx) => {
     const run = project;
     if (!run || !sameCwd(ctx.cwd) || !ctx.isProjectTrusted()) return;
+    if (!event.isError && hasCaptureReceipt(run.root, event.content)) {
+      run.request.state.capturedInRequest = true;
+      try {
+        const { records, drafts, errors } = await inventory(new Workshop(run.root));
+        if (project === run && status?.request === run.request) {
+          Object.assign(status, { cards: records.length, drafts: drafts.length, errors });
+          redraw(ctx);
+        }
+      } catch { /* the receipt still counts */ }
+    }
+    if (project !== run || !ctx.isProjectTrusted()) return;
+    const read = event.toolName === 'read';
+    const fileTool = read || event.toolName === 'edit' || event.toolName === 'write';
+    const path = fileTool && (read || !event.isError) ? await canonicalProjectPath(run.root, ctx.cwd, event.input?.path) : undefined;
+    if (project !== run || !ctx.isProjectTrusted()) return;
+    if (read && typeof event.toolCallId === 'string' && isWorkshopPath(path)) run.workshopReads.add(event.toolCallId);
     if (event.isError) {
       run.request.observe({ failed: true, diagnostic: event.toolName === 'bash' ? returnedText(event.content) : [],
         check: event.toolName === 'bash' ? checkKey('pi', event.input?.command) : undefined, callId: event.toolCallId });
@@ -128,11 +159,8 @@ export default function reactrell(pi: ExtensionAPI) {
       if (check) run.request.observe({ check, callId: event.toolCallId });
       return;
     }
-    if (!['read', 'edit', 'write'].includes(event.toolName)) return;
-    const path = await canonicalProjectPath(run.root, ctx.cwd, event.input.path);
-    if (project !== run || !path || !ctx.isProjectTrusted()) return;
-    const read = event.toolName === 'read';
-    if (read && guideRef(path)) {
+    if (!path) return;
+    if (read && run.request.records.length && guideRef(path)) {
       // Refresh active/muted state before offering a linked correction. Do not
       // let a newly published version bypass this request's prompt exclusions.
       try {
@@ -153,7 +181,9 @@ export default function reactrell(pi: ExtensionAPI) {
   // Append once after parallel tools settle; never force another model call.
   pi.on('turn_end', (event, ctx) => {
     if (!project) return;
-    const request = project.request;
+    const { request, workshopReads } = project;
+    const onlyWorkshopReads = event.toolResults.every(result => workshopReads.has(result.toolCallId));
+    workshopReads.clear();
     if (!sameCwd(ctx.cwd) || !ctx.isProjectTrusted() || !event.toolResults.length || event.outcome !== 'completed') {
       if (request.pending.size || request.guides.size || request.state.checksInBatch.length) request.explanation.skippedBoundaries++;
       request.pending.clear();
@@ -163,13 +193,14 @@ export default function reactrell(pi: ExtensionAPI) {
       request.state.edits = request.state.committedEdits ?? 0;
       return;
     }
+    if (!request.completeWork(Number.isInteger(event.turnIndex) ? String(event.turnIndex) : undefined, !onlyWorkshopReads)) return;
     request.finishBatch();
-    const { text, note, usage } = request.flush(runner);
-    report(ctx, request, usage, note);
-    if (!text && !note) return;
+    const { text, captureText, usage } = request.flush({ offerCapture: !onlyWorkshopReads });
+    report(ctx, request, usage);
+    if (!text && !captureText) return;
     const entry = (customType: string, content: string) => ({ type: 'custom_message' as const, customType, display: true, content });
     return { entries: [...event.entries, ...(text ? [entry('reactrell.candidates', text)] : []),
-      ...(note ? [entry('reactrell.note', note)] : [])] };
+      ...(captureText ? [entry('reactrell.capture', captureText)] : [])] };
   });
   pi.on('agent_settled', reset);
   pi.on('session_shutdown', (_event, ctx) => { reset(); status = undefined; redraw(ctx); });

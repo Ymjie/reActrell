@@ -1,8 +1,8 @@
 /** Request-local observations. Only refs, hashes, flags and counters cross hook calls. */
 import { hash } from './files.mjs';
-import { formatHits, guideRef, keepNote } from './hint.mjs';
+import { CAPTURE_NOTE, formatHits, guideRef } from './hint.mjs';
 import { eligible, nearbyHint, rank } from './match.mjs';
-import { BUDGET, select } from './policy.mjs';
+import { CAPTURE_BATCH_THRESHOLD, HINT_BYTES, capture, select } from './policy.mjs';
 import { incoming } from './view.mjs';
 
 export const MAX_DEFERRED = 24;
@@ -12,7 +12,8 @@ const correctionKinds = ['contradicts', 'limits'];
 const order = (a, b) => b.score - a.score || a.ref.localeCompare(b.ref);
 
 export function initialState() {
-  return { hinted: [], opened: [], files: {}, failures: 0, edits: 0, nudged: false, checks: [], calls: [], deferred: [], deferredGuides: [], checksInBatch: [], promptLeads: [] };
+  return { hinted: [], opened: [], files: {}, failures: 0, edits: 0, checks: [], calls: [], deferred: [], deferredGuides: [], checksInBatch: [], promptLeads: [],
+    workUnits: 0, capturedInRequest: false, captureHintShown: false, workIds: [] };
 }
 
 function situations(state) {
@@ -38,13 +39,14 @@ function remember(list, value, key) {
 }
 
 export class Request {
-  constructor(records, state = initialState(), policy = select) {
+  constructor(records, state = initialState(), policy = select, captureThreshold = CAPTURE_BATCH_THRESHOLD) {
     this.records = records;
     this.state = state;
     this.policy = policy;
+    this.captureThreshold = captureThreshold;
     this.pending = new Map();
     this.guides = new Set();
-    this.explanation = { excludedAtStart: 0, observations: 0, duplicates: 0, skippedBoundaries: 0, handedOff: 0, notes: 0, decisions: [] };
+    this.explanation = { excludedAtStart: 0, observations: 0, duplicates: 0, skippedBoundaries: 0, handedOff: 0, decisions: [] };
   }
 
   collect(query, diagnostic = false) {
@@ -68,7 +70,7 @@ export class Request {
       const weak = nearbyHint(this.records, text);
       if (weak) this.pending.set(weak.ref, { ...weak, nearby: true });
     }
-    return this.flush(undefined, true);
+    return this.flush({ prompt: true });
   }
 
   // Only hosts with real batch boundaries provide a check identity here.
@@ -121,6 +123,18 @@ export class Request {
     this.collect({ paths: [path], source });
   }
 
+  completeWork(id, count = true) {
+    const state = this.state;
+    if (id) {
+      const key = hash(id);
+      if (state.workIds.includes(key)) return false;
+      state.workIds.push(key);
+      if (state.workIds.length > 2 * MAX_RECENT) state.workIds.shift();
+    }
+    if (count) state.workUnits++;
+    return true;
+  }
+
   finishBatch() {
     const state = this.state;
     const before = state.committedEdits ?? 0;
@@ -147,7 +161,7 @@ export class Request {
     this.state.deferredGuides = [...new Set([...this.state.deferredGuides, ...this.guides])].slice(0, MAX_DEFERRED);
   }
 
-  flush(runner, prompt = false) {
+  flush({ prompt = false, offerCapture = true } = {}) {
     const state = this.state;
     const active = situations(state);
     if (!prompt && active.length) this.collect({ situations: active });
@@ -173,17 +187,23 @@ export class Request {
     this.pending.clear();
     state.deferred = [];
     state.deferredGuides = [];
-    const { hits, note, reasons } = this.policy({ state, records, candidates, prompt, active });
+    const { hits, reasons } = this.policy({ state, records, candidates, prompt, active });
     const usage = hits.flatMap(hit => [hit, ...(hit.updates ?? [])]).map(({ ref, nearby }) => {
       state.hinted.push(ref);
       return { event: 'hint', ref, ...(nearby ? { nearby: true } : {}) };
     });
-    if (note) state.nudged = true;
+    const text = formatHits(hits);
+    let captureDecision = 'skipped';
+    if (!prompt && offerCapture && capture(state, this.captureThreshold)) {
+      captureDecision = Buffer.byteLength(text ? `${text}\n\n${CAPTURE_NOTE}` : CAPTURE_NOTE) <= HINT_BYTES ? 'offered' : 'deferred-bytes';
+    }
+    const captureText = captureDecision === 'offered' ? CAPTURE_NOTE : undefined;
+    if (captureText) state.captureHintShown = true;
     // The exact recurrence is fresh evidence, not a sticky match on later tools.
     state.recurring = false;
     const stage = prompt ? 'prompt' : 'tools';
-    this.explanation.decisions.push({ stage, candidates: candidates.length, excluded, ...reasons, proposed: usage.length });
+    this.explanation.decisions.push({ stage, candidates: candidates.length, excluded, ...reasons, proposed: usage.length, capture: captureDecision });
     if (this.explanation.decisions.length > 8) this.explanation.decisions.shift();
-    return { hits, usage, text: formatHits(hits), note: note ? keepNote(runner) : undefined, reasons };
+    return { hits, usage, text, captureText, reasons };
   }
 }

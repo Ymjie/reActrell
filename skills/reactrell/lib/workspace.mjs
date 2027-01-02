@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { readdir, rm, rmdir } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { bundle, bytes, directory, manifest, putDirectory, requireThat } from './files.mjs';
-import { card, parseRef, rank, RELATIONS } from './match.mjs';
+import { canSuggest, card, parseRef, rank, RELATIONS } from './match.mjs';
 import { incoming, withUpdates } from './view.mjs';
 
 const WORK = '.actrell';
@@ -105,13 +105,38 @@ export class Workshop {
           const versions = await this.versions(name);
           for (const v of history ? versions : versions.slice(0, 1)) {
             const r = await this.record(refOf(name, v));
-            if (!(history || r.active) || (muted && await directory(this.root, `${MUTED}/${name}/${v}`))) continue;
+            if (!(history || r.active) || (hints && !canSuggest(r.card)) || (muted && await directory(this.root, `${MUTED}/${name}/${v}`))) continue;
             records.push({ ref: r.ref, active: r.active, latest: v === versions[0], card: r.card, note: r.note });
           }
         } catch (e) { errors.push(`${name}: ${e.message}`); }
       }
     }
     return { records, errors };
+  }
+
+  // Only explicit lookup and the human-facing status use this inventory.
+  async draftCatalog() {
+    const dir = await directory(this.root, DRAFTS);
+    const drafts = [], errors = [];
+    if (!dir) return { drafts, errors };
+    for (const name of (await readdir(dir)).sort()) {
+      if (name.startsWith('.')) continue;
+      try {
+        const folder = await directory(this.root, `${DRAFTS}/${simpleName(name)}`);
+        if (!folder) continue;
+        const current = (await this.versions(name))[0] ?? 0;
+        for (const v of (await readdir(folder)).sort()) {
+          if (!/^[1-9]\d{0,8}$/.test(v) || Number(v) <= current) continue;
+          const ref = refOf(name, v);
+          try {
+            const path = await this.#draftPath(ref);
+            const c = card(decode(await bytes(join(this.root, path, 'card.json'), 16384)));
+            drafts.push({ ref, draft: true, path, guide: `${path}/README.md`, card: c });
+          } catch (e) { errors.push(`draft ${ref}: ${e.message}`); }
+        }
+      } catch (e) { errors.push(`draft ${name}: ${e.message}`); }
+    }
+    return { drafts, errors };
   }
 
   async hints(ref, muted) {
@@ -126,16 +151,18 @@ export class Workshop {
     return { ref, muted: !!await directory(this.root, path) };
   }
 
-  async create(name, { from, summary, on, paths, signals, errors, avoid, kind, uses, nearby, when, not_on: notOn, not_when: notWhen, ...links } = {}) {
+  async create(name, { from, summary, on, paths, signals, errors, avoid, kind, uses, nearby, when, not_on: notOn, not_when: notWhen,
+    manual_only: manualOnly, ...links } = {}, text) {
     simpleName(name);
     const latest = (await this.versions(name))[0] || 0;
     requireThat(!latest || from, `${name} exists. Use new ${name} --from ${name} to revise it.`);
     const base = from ? await this.snapshot(from) : null;
     const files = base?.files ?? new Map([['README.md', '']]);
+    if (text !== undefined) files.set('README.md', text);
     const prev = base?.record.card;
     const c = card({ kind: kind ?? prev?.kind, summary: summary ?? prev?.summary,
       on: on ?? prev?.on, paths: paths ?? prev?.paths, signals: signals ?? prev?.signals, errors: errors ?? prev?.errors,
-      avoid: avoid ?? prev?.avoid, uses: uses ?? prev?.uses, nearby: nearby ?? prev?.nearby,
+      avoid: avoid ?? prev?.avoid, uses: uses ?? prev?.uses, nearby: nearby ?? prev?.nearby, manual_only: manualOnly ?? prev?.manual_only,
       ...Object.fromEntries(RELATIONS.map(key => [key, links[key] ?? prev?.[key]])),
       when: when ?? prev?.when, not_on: notOn ?? prev?.not_on, not_when: notWhen ?? prev?.not_when, from: base?.record.ref });
     files.set('card.json', json(c));
@@ -216,7 +243,7 @@ export class Workshop {
     const related = relatedTo(c, records.filter(r => parseRef(r.ref).name !== name));
     const warnings = triggerWarnings(c);
     const result = await this.#commit(name, version, note, { files });
-    return { ...result, related, errors, ...(warnings.length ? { warnings } : {}) };
+    return { ...result, related, errors, ...(!canSuggest(c) ? { manualOnly: true } : {}), ...(warnings.length ? { warnings } : {}) };
   }
 
   async retire(ref, note) {

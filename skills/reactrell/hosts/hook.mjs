@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 /** Command hook entry for Codex CLI and Claude Code. Never fails the host's turn. */
-import { fileURLToPath } from 'node:url';
 import { rootAt } from '../lib/files.mjs';
 
 const HOSTS = { codex: './codex.mjs', claude: './claude.mjs' };
-const runner = fileURLToPath(new URL('../run.mjs', import.meta.url));
 
 async function readStdin() {
   const chunks = [];
@@ -24,9 +22,9 @@ async function main() {
   const event = await readStdin();
   if (!event || typeof event !== 'object') return;
   const { handle } = await import(mapper);
-  const text = await handle(root, event, { runner });
+  const text = await handle(root, event);
   if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
-    ...(host === 'claude' ? { hookEventName: event.hook_event_name } : {}), additionalContext: text,
+    hookEventName: event.hook_event_name, additionalContext: text,
   } }));
 }
 
