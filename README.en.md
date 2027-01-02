@@ -21,7 +21,7 @@ Suppose you ask an agent to “make the quote endpoint faster.” You never ment
 
 The check asks: **Does the same request return the same result when run alone and after another request?** A difference might reveal a cache bug in a quote service. For a balance or a counter, that difference may be exactly right. Keep the question, not yesterday’s conclusion.
 
-reActrell itself ships as a [Skill](skills/reactrell/SKILL.md). It shows agents how to use the bundled CLI to save, find, revise, and retire methods in `.actrell/`. The extension supplies event-driven hints. Saving is explicit: reActrell doesn’t collect transcripts. Hints don’t run scripts or trigger model calls. A mature method can also be [exported as a standalone Skill](skills/reactrell/references/workshop.md).
+reActrell itself ships as a [Skill](skills/reactrell/SKILL.md). It shows agents how to use the bundled CLI to save, find, revise, and retire methods in `.actrell/`. The extension supplies event-driven hints. Saving is explicit: reActrell doesn’t collect transcripts or run saved methods. Recall rides on model requests the host would make anyway. At the end of a nonlinear or unusually deep turn, reActrell may request one final review; routine linear turns don’t get an extra round. A mature method can also be [exported as a standalone Skill](skills/reactrell/references/workshop.md).
 
 ## Quick start
 
@@ -35,7 +35,9 @@ node install.mjs /path/to/my-project --pi
 
 `--pi` installs the Skill and the Pi 1.12 project extension. Omit the flag to install just the Skill and its CLI, **without event-driven hints**. Start Pi from the target project root, confirm trust, and use `/reactrell` to see what the project has collected.
 
-The Codex CLI (`--codex`) and Claude Code (`--claude`) integrations are experimental. Tests cover simulated hook events, not live host trust or context injection. See the [integration notes](docs/hosts.md).
+The Codex CLI (`--codex`, verified on 0.172.0) and Claude Code (`--claude`, verified on 2.1.358) integrations support recall and the final `Stop` review. Codex requires project trust (`--trust`). See the [integration notes](docs/hosts.md).
+
+Once [`reactrell` is available on npm](https://www.npmjs.com/package/reactrell), you can instead run `pi install npm:reactrell --local` from the target project. Choose either this or the `--pi` installer, not both in the same project.
 
 ### Try a match without a model
 
@@ -61,8 +63,8 @@ Expect `request-history@1` in `matches` with `cache.set(` in `via`. This tests t
 
 ## Further reading
 
-- In English: [Workshop and CLI](skills/reactrell/references/workshop.md) · [Checker building blocks](skills/reactrell/references/lab.md) · [Frozen cases](cases/README.md)
-- Project guides in Chinese: [Installation and removal](docs/install.md) · [Matching and data boundaries](docs/how-it-works.md) · [Development and tests](docs/development.md)
-- Background in Chinese: [Design retrospective](docs/design.md) · [Evaluation results and limitations](evals/README.md)
+- In English: [Workshop and CLI](skills/reactrell/references/workshop.md) · [Checker building blocks](skills/reactrell/references/lab.md) · [Frozen cases](https://github.com/Ymjie/reActrell/tree/main/cases) · [Changelog](CHANGELOG.md)
+- Project guides in Chinese: [Installation and removal](docs/install.md) · [Matching and data boundaries](docs/how-it-works.md) · [Development and tests](https://github.com/Ymjie/reActrell/blob/main/docs/development.md)
+- Background in Chinese: [Design retrospective](https://github.com/Ymjie/reActrell/blob/main/docs/design.md) · [Evaluation results and limitations](https://github.com/Ymjie/reActrell/blob/main/evals/README.md)
 
 [MIT License](LICENSE)

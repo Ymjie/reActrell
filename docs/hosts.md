@@ -4,7 +4,7 @@
 
 Pi 1.12 项目扩展在信任项目后生效。自动提示可以来自请求短语、成功的结构化读写、失败的 Bash 诊断，以及请求内的处境。`read`、`edit`、`write` 可匹配路径；只有当前有可召回的 `--signal` 卡片时才处理文件工具文本。没有可召回卡片时跳过普通文件匹配，但仍观察文件写入和 `.actrell/` 读取的类别。成功的 Bash 输出不用于召回。`turn_end` 合并并行工具线索，不请求续轮；最终的 `agent_before_settle` 才判断是否续一次收尾复核。Pi 底栏和 `/reactrell explain` 显示 `standby`、`triggered (<reason>)`、`saved` 或 `skipped (<reason>)`（如 `linear`）；`/reactrell` 列出已发布卡片和标有 `[draft]` 的待发布草稿。底栏和命令输出只显示给用户，不加入模型上下文。准确的触发字段和数据边界见 [Workshop 参考](../skills/reactrell/references/workshop.md#boundaries)。
 
-`npm test` 覆盖适配器行为。设置 `REACTRELL_TEST_PI="$(command -v pi)"` 后，还会通过离线 RPC 测试信任门控，并用本地脚本化端点验证线性请求不续轮、折返请求只续一次。真实模型试验与局限见[评测记录](../evals/README.md)。
+`npm test` 覆盖适配器行为。设置 `REACTRELL_TEST_PI="$(command -v pi)"` 后，还会通过离线 RPC 测试信任门控，并用本地脚本化端点验证线性请求不续轮、折返请求只续一次。真实模型试验与局限见[评测记录](https://github.com/Ymjie/reActrell/blob/main/evals/README.md)。
 
 ## Codex CLI 与 Claude Code
 
@@ -23,7 +23,7 @@ Claude Code 读取项目级 `.claude/settings.json`。`PostToolUse` 和 `PostToo
 
 **记录复核只在 `Stop` 判定，包括空库。** Claude 和 Codex 命中 [轨迹判据](how-it-works.md#主动记录与召回独立) 时返回顶层 `{ decision: "block", reason }`；`stop_hook_active: true` 直接放行。请求锁下的去重标记还能防止并行或重复 Stop 再次触发。只有可读的本项目 CLI 成功回执抑制当轮复核；不会根据命令串、重定向或截断的输出猜测已保存。命令 hook 可创建 `.actrell/hook-state/`；回执与命令原文不写入状态，没有可召回卡片时工具回调不扫描卡库。已有命令 hook 安装需要更新 Skill 副本和安装配置，使宿主加载新注册的 `Stop`。
 
-**Codex 的 Bash 输出不等于失败诊断。** 实测 0.172.0 中退出码为 0 和非 0 的命令都可能只给出字符串 `tool_response`，没有退出状态；只有 hook 提供明确的失败标志时才用输出匹配 `--error`。原生 `apply_patch` 则从 `tool_input.command` 的补丁头取路径，同一补丁的多文件写入一起匹配、只计一次工作；代码线索只取添加行。脱敏后的真实 stdin 样本见 [`tests/fixtures/codex-0.172.0-hook.jsonl`](../tests/fixtures/codex-0.172.0-hook.jsonl)。
+**Codex 的 Bash 输出不等于失败诊断。** 实测 0.172.0 中退出码为 0 和非 0 的命令都可能只给出字符串 `tool_response`，没有退出状态；只有 hook 提供明确的失败标志时才用输出匹配 `--error`。原生 `apply_patch` 则从 `tool_input.command` 的补丁头取路径，同一补丁的多文件写入一起匹配、只计一次工作；代码线索只取添加行。脱敏后的真实 stdin 样本见 [`tests/fixtures/codex-0.172.0-hook.jsonl`](https://github.com/Ymjie/reActrell/blob/main/tests/fixtures/codex-0.172.0-hook.jsonl)。
 
 Codex 逐工具交付，没有整批时序，故不会推断「编辑后同错」。适配器不解析 shell 命令，也不通过额外读取业务文件来推断结构化读写。若只需要通用 Skill，不传宿主标志即可。
 

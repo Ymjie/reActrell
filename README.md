@@ -21,11 +21,11 @@ reActrell 关注的是另外两个问题：**今天刚发现的办法，怎么�
 
 这条检查是：**同一请求单独执行，和接在另一请求之后执行，结果是否一致？** 对报价接口，差异可能暴露缓存串值；对余额或计数器，差异可能恰恰是正确行为。值得继承的是这个问题，而不是上一次的结论。
 
-reActrell 本身也提供 [Skill](skills/reactrell/SKILL.md)。它教 Agent 用随附的 CLI 在 `.actrell/` 里保存、查找、修订或退役方法；扩展负责按事件提示。保存需要明确操作，不会自动收集对话。提示不执行脚本，不增加模型调用。方法成熟后，还能[导出为独立 Skill](skills/reactrell/references/workshop.md)。
+reActrell 本身也提供 [Skill](skills/reactrell/SKILL.md)。它教 Agent 用随附的 CLI 在 `.actrell/` 里保存、查找、修订或退役方法；扩展负责按事件提示。保存需要明确操作，不会自动收集对话。召回只搭载宿主原本的模型请求；只有在非线性工作轨迹或深度探索结束时，才可能请 Agent 多做一次收尾复核。常规线性任务不续轮，reActrell 不自动执行方法或保存记录。方法成熟后，还能[导出为独立 Skill](skills/reactrell/references/workshop.md)。
 
 ## 快速上手
 
-需要 Node.js 22.19+，无需 `npm install`。把 `/path/to/my-project` 换成已有项目的路径。
+需要 Node.js 22.19+，无需先安装项目依赖。把 `/path/to/my-project` 换成已有项目的路径。
 
 ```sh
 git clone https://github.com/Ymjie/reActrell.git
@@ -35,7 +35,9 @@ node install.mjs /path/to/my-project --pi
 
 `--pi` 安装 Skill 和 Pi 1.12 项目扩展。不加标志则只安装 Skill 和随附 CLI，**不会启用事件提示**。从目标项目根目录启动 Pi，确认信任后，可用 `/reactrell` 查看项目积累。
 
-Codex CLI（`--codex`）和 Claude Code（`--claude`）集成的请求提交事件已在真实宿主 0.172.0 / 2.1.293 上验证，包括 `additionalContext` 注入。Codex 需要项目信任（`--trust`）。详见[宿主集成说明](docs/hosts.md)。
+Codex CLI（`--codex`，已验证 0.172.0）和 Claude Code（`--claude`，已验证 2.1.358）支持请求和工具召回，以及 `Stop` 收尾复核。Codex 需要项目信任（`--trust`）。详见[宿主集成说明](docs/hosts.md)。
+
+如果 [`reactrell` 已在 npm 上可用](https://www.npmjs.com/package/reactrell)，也可在目标项目根运行 `pi install npm:reactrell --local`。它和 `--pi` 是两种安装方式，不要在同一个项目叠加。
 
 ### 不启动模型，试一次匹配
 
@@ -60,6 +62,6 @@ node "$RA" find --auto --source 'cache.set(key, quote)'
 
 ## 进一步了解
 
-- 使用：[安装、升级与卸载](docs/install.md) · [CLI 参考](docs/cli.md) · [匹配与数据边界](docs/how-it-works.md)
-- 设计：[项目动机](docs/design.md) · [评测与局限](evals/README.md) · [冻结验收题](cases/README.md)
-- 开发：[项目结构与测试](docs/development.md) · [检查工具接口](skills/reactrell/references/lab.md) · [MIT 许可证](LICENSE)
+- 使用：[安装、升级与卸载](docs/install.md) · [CLI 参考](docs/cli.md) · [匹配与数据边界](docs/how-it-works.md) · [变更日志](CHANGELOG.md)
+- 设计：[项目动机](https://github.com/Ymjie/reActrell/blob/main/docs/design.md) · [评测与局限](https://github.com/Ymjie/reActrell/blob/main/evals/README.md) · [冻结验收题](https://github.com/Ymjie/reActrell/tree/main/cases)
+- 开发：[项目结构与测试](https://github.com/Ymjie/reActrell/blob/main/docs/development.md) · [检查工具接口](skills/reactrell/references/lab.md) · [MIT 许可证](LICENSE)

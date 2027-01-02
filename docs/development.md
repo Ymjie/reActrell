@@ -23,9 +23,11 @@ python3 -B evals/test_runner.py
 | 文件 | 覆盖范围 |
 | --- | --- |
 | `tests/workshop.test.mjs` | Workshop 核心：发布、退役、快照完整性、版本引用、并发 |
-| `tests/integration.test.mjs` | Pi 适配器端到端：hint 合并、处境、去重、路径解析、usage |
+| `tests/integration.test.mjs` | Pi 集成与离线 RPC：信任门控、召回、线性零续轮与折返一次续轮 |
 | `tests/policy.test.mjs` | 请求预算、修正视图、行为信号、离线轨迹回放 |
 | `tests/host.test.mjs` | Codex / Claude hook：安装器、事件映射、静默边界、状态隔离 |
+| `tests/capture.test.mjs` | 三宿主收尾判据、回执放行、防重及并发回归 |
+| `tests/hookstate.test.mjs` | 多进程状态锁、原子快照与安全边界 |
 | `tests/lab.test.mjs` | lab.mjs 无状态函数 |
 | `tests/assess.test.mjs` | assess/distinguish 决策工具 |
 | `tests/budget-guard.test.mjs` | token 预算守卫 |
@@ -77,6 +79,10 @@ reActrell/
 ├── install.mjs             # 安装器（支持 --pi / --codex / --claude）
 └── package.json
 ```
+
+## npm 发布核对
+
+更新 `package.json` 版本和 `CHANGELOG.md` 后，跑包含 Pi RPC 的全量测试。从仓库根运行 `npm pack --dry-run` 核对发布清单：包应含双语 README、CLI、Skill、宿主适配器与安装器，不含项目 `.actrell/`、本地配置、测试或评测产物。用已获发布权限的 npm 账户发布，随后以 `npm view reactrell version` 核对注册表版本。
 
 ## 贡献说明
 
