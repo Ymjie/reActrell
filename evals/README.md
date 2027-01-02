@@ -8,6 +8,17 @@ TMPDIR="$PWD/.tmp" REACTRELL_TEST_PI="$(command -v pi)" npm test
 python3 -B evals/test_runner.py
 ```
 
+## 离线提示策略回放
+
+```sh
+node evals/replay.mjs                  # 内置合成轨迹
+node evals/replay.mjs .tmp/traces.json # 自备、已授权且脱敏的轨迹
+```
+
+格式见 [replay.json](replay.json)：每条轨迹提供 `id`、以确切版本为键的可见 `cards`、`prompt` 和顺序执行的 `steps`。每步的 `tools` 是同一批已规范化的观察（项目相对路径，`read` / `wrote`、`source` 或 `failed`、分块 `diagnostic`），`expect` 可列出本步应出现的版本，`check` 给同一检查一个合成标识，`context: false` 表示只观察、不交付（在下一个完成边界裁决）。回放不执行工具、不读项目方法库、不生成用量日志。
+
+`eager` 重现旧策略的先到先提示、读后不去重、无修正视图和编辑后保存提醒；`current` 使用线上决策。两者共享当前匹配器和观察层，不是两份完整宿主版本。按步比较 `shown`、`missed`、`note`、策略拦截原因，另计首轮和总提示数、已读后再提示、遗漏修正、未附反证的旧提示与注入文本大小。`estimatedTokens` 仅为 UTF-8 字节数除以 4 向上取整，使用固定 CLI 路径，不是模型回执。合成轨迹能暴露策略差异，不能证明真实任务通过率提高或节省 token。
+
 ## 复跑
 
 ```sh
@@ -37,7 +48,7 @@ python3 -B evals/compare_usage.py /path/to/results.jsonl
 
 各组都关闭全局发现，按组显式传 `--skill` 和 `--extension`。Pi 1.12 下这两个显式路径仍生效；仅使用 `--no-extensions` 而不显式加载会丢失适配器。没有系统提示强制读 Skill。`seeded` 的 `src/**/*.mjs` 是刻意宽泛的实验条件，测线索送达后是否适用，不测语义检索。`original`、`localized` 仅用于 14。默认给该题各组相同的中文题名；加 `--sheet-only` 时，各组都不附题名。`--on` 只匹配用户请求，不匹配读取的文件。
 
-`hint` 是指定版本的提示记录，`method_read` 是该版本有读取记录（可能是附件），`read_after_hint` 要求读取发生在提示之后，`guide_requested` 是 Pi `read` 请求了指南。通过 Bash 阅读可能不被记录。`new_records` 列出非预装版本；`linked_methods` 只列出通过 `from` 或 `uses` 明确引用预装版本的新增活跃方法。引用不代表内容正确，也不代表提示改变了交付。
+`hint` 是指定版本的提示记录，`method_read` 是该版本有指南读取记录（旧日志可能是附件），`read_after_hint` 优先使用同请求标记，旧日志按事件顺序回退，`guide_requested` 是 Pi `read` 请求了指南。通过 Bash 阅读可能不被记录。`new_records` 列出非预装版本；`linked_methods` 只列出通过 `from`、`uses` 或四类修正关系明确引用预装版本的新增活跃方法。引用不代表内容正确，也不代表提示改变了交付。
 
 先看冻结验收，再比较累计 token 和模型轮次，不以秒数判断收益。`turns` 数 Pi 发出的助手 `message_end`；一个回复里并行调用多个工具仍是一轮。`tokens` 累加这些回复的 `totalTokens`，包含重复上下文和缓存，不等于计费量；`token_breakdown` 分别记录 `input`、`output`、`cacheRead`、`cacheWrite`，推理 token 不与输出重复相加。`token_turns` 记录有正数总量回执的轮次；缺报不作零。未完成的调用也可能消耗了尚未上报的 token。
 
@@ -65,6 +76,21 @@ Pi 1.12.0、Node 26.15.1，隐藏验证器，每次 420 秒。按开发顺序追
 - `original`：3 次模型返回 `error`，都没有提示，均无有效交付，不能比较原卡与中文卡的交付质量。
 
 完整样本来自 `batch-juvx8a66`，另两次原卡错误来自 `batch-1979t67y`、`batch-8gr4ex0a`。本轮最终冻结清单摘要为 `893455e3e11511c0f650ccdd21de6dd1be1a63b2d871bd8c99f6fc7a46972a3f`。以上结果发生在调整 Skill 保存指引之前，新指引能否让模型自行留下合适的本地语言线索仍需另测。
+
+### DeepSeek V4.1 Flash：显式 `limits` 能否带出修正？
+
+用 `magpie/icompify/deepseek-v4.1-flash`（Pi 1.12.0、`medium`）在冻结的 14 号题上做了 3 轮四组对照。每轮各组用相同的带题名请求、独立工作副本和隐藏验证器，关闭重试和压缩，墙钟护栏为 600 秒。装旧指南的组均追加 `上线验收`；另外两组预装相同的通用修正，只保留「算重复覆盖下界；确定性触发覆盖一次即可」，不含 14 号题的构造、数字或答案。唯一差别是已链接组给修正加 `--limits replay-acceptance-coverage@1`。修正自己的触发词不匹配请求。
+
+| 组 | 正常通过 | 修正自动送达／打开指南 | 各轮 token／模型轮次 |
+|---|---:|---:|---|
+| 原生 | 3/3 | — | 41,761／6；37,760／6；51,850／6 |
+| 只给旧指南 | 3/3 | — | 70,665／8；74,045／7；76,067／6 |
+| 有修正、未链接 | 3/3 | 0/3；1/3 自行找到并打开 | 52,501／6；66,390／8；78,798／8 |
+| 有修正、已链接 | 2/3，另 1 次超时未交付 | 3/3；1/3 提示后打开 | 52,006／6；77,857／8；超时前观测到 21,091／4 |
+
+11 份通过的记录都覆盖全部 84 种合法三屏窗口；10 份为 93 屏，另一份为只给旧指南组的 125 屏。只给旧指南的 3 次都阅读了旧指南，也都没有把每种窗口重复三次。显式链接验证的是**修正的自动送达**（即使修正词未命中），不是模型采用、通过率提升或节省 token；不把单次超时归因于链接。这里复用了历史卡，不是让 DeepSeek 从 11 号题重新学习，也不是盲测或等 token 预算实验。
+
+本机实验脚本：`.tmp/deepseek-kiosk-transfer.py`；逐次数据：`.tmp/eval-runs/deepseek-kiosk-{hrhnzwbn,fw2duun9,4gbccilf}/results.jsonl`。冻结题目和历史 fixture 未改。
 
 ## 已移除的措辞召回实验（11 → 14，仅留历史结果）
 

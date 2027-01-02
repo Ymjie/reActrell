@@ -10,10 +10,11 @@ const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
 function normalize(event) {
   requireThat(event && typeof event === 'object', 'usage event must be an object');
-  const { event: kind, ref, nearby } = event;
+  const { event: kind, ref, nearby, afterHint } = event;
   requireThat(kind === 'hint' || kind === 'read', 'usage event must be hint or read');
   parseRef(ref, true);
-  return { at: new Date().toISOString(), event: kind, ref, ...(kind === 'hint' && nearby === true ? { nearby: true } : {}) };
+  return { at: new Date().toISOString(), event: kind, ref, ...(kind === 'hint' && nearby === true ? { nearby: true } : {}),
+    ...(kind === 'read' && typeof afterHint === 'boolean' ? { afterHint } : {}) };
 }
 
 function line(event) {
@@ -62,11 +63,21 @@ export async function usageSummary(root) {
   for (const raw of data.toString('utf8').split('\n')) {
     if (!raw.trim()) continue;
     try {
-      const { event, ref, nearby } = JSON.parse(raw);
+      const { event, ref, nearby, afterHint } = JSON.parse(raw);
       if (!['hint', 'read'].includes(event)) { unreadable++; continue; }
       parseRef(ref, true);
       const entry = refs.get(ref) ?? { ref, hints: 0, nearby: 0, reads: 0 };
-      if (event === 'hint') { entry.hints++; if (nearby) entry.nearby++; } else entry.reads++;
+      if (event === 'hint') {
+        entry.hints++;
+        if (nearby) entry.nearby++;
+      } else {
+        entry.reads++;
+        // Old logs lack request-local attribution. Never count them as unprompted.
+        if (typeof afterHint === 'boolean') {
+          const key = afterHint ? 'readsAfterHint' : 'readsWithoutHint';
+          entry[key] = (entry[key] ?? 0) + 1;
+        }
+      }
       refs.set(ref, entry);
       events++;
     } catch { unreadable++; }

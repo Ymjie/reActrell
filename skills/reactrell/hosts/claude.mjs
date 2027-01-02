@@ -1,5 +1,6 @@
-/** Map one Claude Code hook event (stdin JSON) to an engine call. Claude Code 2.1.293. */
+/** Map Claude Code 2.1.358 hook events (stdin JSON) to the shared engine. */
 import { onPrompt, onTool } from './engine.mjs';
+import { checkKey } from '../lib/request.mjs';
 
 const FILE_TOOLS = { Read: 'read', Write: 'write', Edit: 'write', Bash: 'shell' };
 
@@ -11,15 +12,16 @@ function text(value) {
 
 export async function handle(root, event, options) {
   const name = event?.hook_event_name;
-  const identity = { host: 'claude', session: event?.session_id, agent: undefined, request: event?.turn_id };
+  const identity = { host: 'claude', session: event?.session_id, agent: event?.agent_id, request: event?.prompt_id };
   if (name === 'UserPromptSubmit') {
     const prompt = typeof event?.prompt === 'string' ? event.prompt : '';
     if (!prompt) return undefined;
     return onPrompt(root, identity, prompt, options);
   }
+  if (name === 'PostToolBatch') return onTool(root, identity, undefined, { ...options, context: true, finish: true });
   if (name === 'PostToolUse' || name === 'PostToolUseFailure') {
     const tool = FILE_TOOLS[event?.tool_name];
-    if (!tool) return undefined;
+    if (!tool || event.is_interrupt === true) return undefined;
     const input = event?.tool_input ?? {};
     const response = event?.tool_response ?? {};
     const failed = name === 'PostToolUseFailure' || response?.is_error === true;
@@ -30,8 +32,10 @@ export async function handle(root, event, options) {
       wrote: tool === 'write' && !failed,
       source: tool === 'read' ? text(response.content ?? response.output)
         : tool === 'write' ? (typeof input.content === 'string' ? input.content : text(input.new_string)) : '',
-      diagnostic: tool === 'shell' && failed ? [text(event?.error ?? response.stderr ?? response.output)] : [],
-    }, { ...options, context: name === 'PostToolUse' });
+      diagnostic: tool === 'shell' && failed ? [text(event?.error ?? response.stderr ?? response.output ?? response)] : [],
+      check: tool === 'shell' ? checkKey('claude', input.command) : undefined,
+      callId: event.tool_use_id,
+    }, { ...options, context: false });
   }
   return undefined;
 }

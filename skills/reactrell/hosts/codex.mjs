@@ -32,6 +32,7 @@ export async function handle(root, event, options) {
       source: tool === 'read' ? text(response.output ?? response.content)
         : typeof input.content === 'string' ? input.content : text(input.new_text),
       diagnostic: tool === 'shell' && failed ? [text(response.output ?? response.stderr)] : [],
+      callId: event.tool_use_id ?? event.tool_call_id,
     }, { ...options, context: true });
   }
   return undefined;

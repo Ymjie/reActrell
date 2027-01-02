@@ -5,7 +5,8 @@ import { resolve } from 'node:path';
 import { distinguish } from './lab.mjs';
 import { assess } from './lib/assess.mjs';
 import { bytes, canonicalProjectPath, requireThat, rootAt } from './lib/files.mjs';
-import { parseRef, rank, SITUATIONS } from './lib/match.mjs';
+import { eligible, parseRef, rank, RELATIONS, SITUATIONS } from './lib/match.mjs';
+import { withUpdates } from './lib/view.mjs';
 import { usageSummary } from './lib/usage.mjs';
 import { Workshop } from './lib/workspace.mjs';
 
@@ -13,9 +14,10 @@ const usage = `reActrell · run from the target project root, or add --project D
   keep NAME --summary TEXT [--file FILE]   publish a new text-only method or --need; default: piped stdin
                                triggers: --on PHRASE | --path GLOB | --signal TEXT | --error TEXT
                                --when SITUATION | --not-on PHRASE | --not-when SITUATION | --avoid TEXT | --uses NAME@N
+                               links: --refines NAME@N | --limits NAME@N | --contradicts NAME@N | --resolves NEED@N
   new NAME --summary TEXT [same triggers]   create a draft with several files
   new NAME --from NAME[@N]     copy or revise; edit the returned draft directory
-                               --clear on|paths|signals|errors|uses|when|not_on|not_when (repeatable); --no-nearby
+                               --clear on|paths|signals|errors|uses|when|not_on|not_when|${RELATIONS.join('|')} (repeatable); --no-nearby
   inspect NAME@N               preview a draft, including every file that would be saved
   publish NAME@N --note TEXT   snapshot source, make discoverable, find related open needs/methods
   find [TEXT] [--path FILE] [--source TEXT] [--error TEXT] [--when SITUATION] [--auto]
@@ -26,12 +28,12 @@ const usage = `reActrell · run from the target project root, or add --project D
 
   Advanced: discard NAME@N --yes | retire NAME@N --note TEXT | mute NAME@N | unmute NAME@N
             export NAME@N [--to DIR] | usage | distinguish FILE|- | assess FILE|-
-Repeat --on, --path, --signal, --error, --when, --not-on, --not-when and --uses as needed.
+Repeat triggers, exclusions, --uses and pinned links as needed.
 --nearby opts a method into one weak lexical hint. No command executes project code.`;
 
 const str = { type: 'string' }, many = { ...str, multiple: true }, flag = { type: 'boolean' };
 const metadata = { summary: str, on: many, path: many, signal: many, error: many, avoid: str, uses: many, need: flag,
-  nearby: flag, when: many, 'not-on': many, 'not-when': many };
+  nearby: flag, when: many, 'not-on': many, 'not-when': many, ...Object.fromEntries(RELATIONS.map(key => [key, many])) };
 const actions = {
   new: ['name', { ...metadata, from: str, clear: many, 'no-nearby': flag }], keep: ['name', { ...metadata, note: str, file: str }],
   inspect: ['name@revision', {}], discard: ['name@revision', { yes: flag }],
@@ -51,9 +53,9 @@ function situationValues(values, label) {
 
 function fields(v) {
   const arrays = { on: v.on, paths: v.path, signals: v.signal, errors: v.error, uses: v.uses,
-    when: v.when, not_on: v['not-on'], not_when: v['not-when'] };
+    when: v.when, not_on: v['not-on'], not_when: v['not-when'], ...Object.fromEntries(RELATIONS.map(key => [key, v[key]])) };
   for (const name of new Set(v.clear ?? [])) {
-    requireThat(Object.hasOwn(arrays, name), '--clear expects on, paths, signals, errors, uses, when, not_on or not_when');
+    requireThat(Object.hasOwn(arrays, name), `--clear expects one of ${Object.keys(arrays).join(', ')}`);
     requireThat(arrays[name] === undefined, `Cannot clear and supply ${name} in the same command`);
     arrays[name] = [];
   }
@@ -125,8 +127,10 @@ async function main([command, ...args]) {
       const paths = (await Promise.all((v.path ?? []).map(p => canonicalProjectPath(root, root, p)))).filter(Boolean);
       const situations = situationValues(v.when, '--when');
       const { records, errors } = await workshop.catalog({ hints: v.auto });
-      return { matches: rank(records, { text: arg, paths, source: v.source, diagnostic: v.error,
-        situations: situations ?? [], automatic: v.auto }), errors };
+      const visible = v.auto ? eligible(records, arg, situations) : records;
+      const matches = rank(visible, { text: arg, paths, source: v.source, diagnostic: v.error,
+        situations: situations ?? [], automatic: v.auto });
+      return { matches: matches.map(hit => withUpdates(hit, visible)), errors };
     }
     case 'distinguish': return distinguish(JSON.parse(await readInput(root, arg)));
     case 'assess': return assess(JSON.parse(await readInput(root, arg)));

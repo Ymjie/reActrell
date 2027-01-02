@@ -1,0 +1,58 @@
+[
+  {
+    "id": "late-diagnostic",
+    "cards": {
+      "a@1": {"summary":"Review cache lifetime", "on":["quote service"]},
+      "b@1": {"summary":"Review request scope", "on":["quote service"]},
+      "c@1": {"summary":"Check eviction", "on":["quote service"], "paths":["src/quote.js"]},
+      "locale@1": {"summary":"Compare requests with different locales", "errors":["Locale mismatch"]}
+    },
+    "prompt": "quote service",
+    "steps": [
+      {"tools":[{"read":true, "path":"src/quote.js"}]},
+      {"tools":[{"failed":true, "diagnostic":["Locale mismatch"]}], "expect":["locale@1"]},
+      {"tools":[{"wrote":true, "path":"src/quote.js"}]},
+      {"tools":[{"failed":true, "diagnostic":["Locale mismatch"]}]}
+    ]
+  },
+  {
+    "id": "already-open",
+    "cards": {"scope@1":{"summary":"Review scope", "signals":["cache.set("]}},
+    "prompt":"review",
+    "steps":[
+      {"tools":[{"read":true, "path":".actrell/history/scope/1/files/README.md"}]},
+      {"tools":[{"read":true, "path":"src/quote.js", "source":"cache.set(key, value)"}]}
+    ]
+  },
+  {
+    "id": "explicit-limit",
+    "cards": {
+      "coverage@1":{"summary":"Repeat each trigger at least three times", "on":["acceptance replay"]},
+      "floor@1":{"summary":"For deterministic faults under a tight budget, one occurrence can suffice", "limits":["coverage@1"]}
+    },
+    "prompt":"acceptance replay",
+    "steps":[]
+  },
+  {
+    "id":"deferred-failure",
+    "cards":{"locale@1":{"summary":"Check locale independence", "errors":["Locale mismatch"]}},
+    "prompt":"review",
+    "steps":[
+      {"context":false,"tools":[{"failed":true,"diagnostic":["Locale mismatch at spec.js:10"],"check":"test locale"}]},
+      {"tools":[],"expect":["locale@1"]},
+      {"tools":[]}
+    ]
+  },
+  {
+    "id":"manual-open-correction",
+    "cards":{
+      "coverage@1":{"summary":"Repeat each trigger", "on":["acceptance replay"]},
+      "floor@1":{"summary":"Check determinism before repeating", "limits":["coverage@1"]}
+    },
+    "prompt":"review",
+    "steps":[
+      {"tools":[{"read":true,"path":".actrell/history/coverage/1/files/README.md"}],"expect":["floor@1"]},
+      {"tools":[{"read":true,"path":".actrell/history/coverage/1/files/README.md"}]}
+    ]
+  }
+]

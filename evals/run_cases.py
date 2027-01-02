@@ -144,7 +144,7 @@ def observations(stream, dest, seed=SEED):
             if event.get('ref') == seed:
                 hinted |= event['event'] == 'hint'
                 method_read |= event['event'] == 'read'
-                after |= hinted and event['event'] == 'read'
+                after |= event['event'] == 'read' and event.get('afterHint', hinted) is True
     name, revision = seed.split('@')
     guide = dest / '.actrell/history' / name / revision / 'files/README.md'
     return dict(turns=turns, tokens=totals['totalTokens'] if reported['totalTokens'] else None,
@@ -180,8 +180,9 @@ def saved_methods(dest, prior):
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(catalog_error=True)
     new = [r for r in catalog['records'] if r['ref'] != prior]
+    refs = ('uses', 'refines', 'limits', 'contradicts', 'resolves')
     linked = [r['ref'] for r in new if prior and r['active'] and r['card']['kind'] == 'method'
-              and (prior == r['card'].get('from') or prior in r['card']['uses'])]
+              and (prior == r['card'].get('from') or any(prior in r['card'].get(k, []) for k in refs))]
     return dict(new_records=sorted(r['ref'] for r in new), linked_methods=sorted(linked),
                 catalog_error=bool(catalog['errors']))
 

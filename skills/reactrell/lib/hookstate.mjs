@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { directory } from './files.mjs';
+import { initialState } from './request.mjs';
 
 const STATE = '.actrell/hook-state';
 const TTL = 24 * 60 * 60 * 1000;
@@ -18,6 +18,8 @@ function keyOf(host, session, agent, request) {
 }
 
 function dirOf(root) {
+  try { if (!lstatSync(join(root, '.actrell')).isDirectory()) return undefined; }
+  catch { return undefined; }
   const dir = join(root, STATE);
   try {
     if (!lstatSync(dir).isDirectory()) return undefined;
@@ -52,7 +54,7 @@ function lock(dir, name) {
 function read(dir, key) {
   try {
     const data = JSON.parse(readFileSync(join(dir, `${key}.json`), 'utf8'));
-    if (!data || typeof data !== 'object' || data.expires < Date.now()) return undefined;
+    if (!data || data.schema !== 1 || data.expires < Date.now()) return undefined;
     return data;
   } catch { return undefined; }
 }
@@ -65,14 +67,14 @@ function write(dir, key, data) {
   finally { try { unlinkSync(tmp); } catch { /* renamed away */ } }
 }
 
-// Drop expired files, bounded so a prompt event never does unbounded work.
+// Limit metadata reads on the prompt path; tool events never sweep.
 function sweep(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return; }
   const now = Date.now();
-  let removed = 0;
-  for (const name of names) {
-    if (removed >= MAX_KEYS) return;
+  // Sample across the directory rather than revisiting the same fresh keys.
+  for (let i = 0, start = Math.floor(Math.random() * names.length); i < Math.min(MAX_KEYS, names.length); i++) {
+    const name = names[(start + i) % names.length];
     if (!name.endsWith('.json') && !name.endsWith('.lock')) continue;
     try {
       const path = join(dir, name);
@@ -80,16 +82,15 @@ function sweep(dir) {
       if (info.isSymbolicLink()) continue;
       const stale = name.endsWith('.lock') ? now - info.mtimeMs > LOCK_STALE
         : (() => { try { return JSON.parse(readFileSync(path, 'utf8')).expires < now; } catch { return true; } })();
-      if (stale) { rmSync(path); removed++; }
+      if (stale) rmSync(path);
     } catch { /* skip what we cannot judge */ }
   }
 }
 
 export function blank(host, session, request) {
   return {
-    host, session: session ? digest(session) : '', request: request ? digest(request) : '',
-    expires: Date.now() + TTL, allowed: [], hinted: [], files: {}, failures: 0,
-    recovered: false, nudged: false,
+    schema: 1, host, session: session ? digest(session) : '', request: request ? digest(request) : '',
+    expires: Date.now() + TTL, allowed: [], ...initialState(),
   };
 }
 
@@ -98,30 +99,26 @@ export function blank(host, session, request) {
  * record (or a blank one) and returns the next record, or undefined to skip saving.
  * Returns the saved record, or undefined when the update was skipped.
  */
-export function updateState(root, { host, session, agent, request }, mutate) {
+export function updateState(root, { host, session, agent, request }, mutate, { clean = false } = {}) {
+  const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
+  if (!valid(session) || !valid(request) || (agent !== undefined && !valid(agent))) return undefined;
   const dir = dirOf(root);
   if (!dir) return undefined;
   const key = keyOf(host, session, agent, request);
   const release = lock(dir, key);
   if (!release) return undefined;
   try {
-    const current = read(dir, key) ?? blank(host, session, request);
+    const current = { ...blank(host, session, request), ...read(dir, key) };
     if (request && current.request && current.request !== digest(request)) return undefined;
     const next = mutate(current);
-    if (!next) return current;
+    if (!next) return undefined;
     next.expires = Date.now() + TTL;
     write(dir, key, next);
-    if (request) sweep(dir);
+    if (clean) sweep(dir);
     return next;
   } catch {
     return undefined;
   } finally {
     release();
   }
-}
-
-/** True when the state directory is a real directory we can use. */
-export async function stateReady(root) {
-  try { return !!(await directory(root, '.actrell') ?? true) && !!dirOf(root); }
-  catch { return false; }
 }

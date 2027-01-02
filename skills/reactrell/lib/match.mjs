@@ -18,10 +18,11 @@ function phrases(values, label) {
   return [...new Set(values.map(text => line(text, 120, label)))];
 }
 
-// Situations the Pi adapter can observe while a request is in progress. They describe
+// Situations the host can observe while a request is in progress. They describe
 // what is happening, not what the task is about, so a method about a blind spot can be
 // offered at the moment it matters even when the user's words differ from last time.
-export const SITUATIONS = ['after-failure', 'repeated-failure', 'revisit-file', 'edited-cleanly'];
+export const SITUATIONS = ['after-failure', 'repeated-failure', 'same-failure-after-edit', 'revisit-file', 'edited-cleanly'];
+export const RELATIONS = ['contradicts', 'limits', 'resolves', 'refines'];
 
 function situationList(values, label) {
   requireThat(Array.isArray(values) && values.length <= SITUATIONS.length, `${label}: expected up to ${SITUATIONS.length} situations`);
@@ -33,13 +34,21 @@ function situationList(values, label) {
 export function card(data) {
   requireThat(data && typeof data === 'object' && !Array.isArray(data), 'Expected a card object');
   const { kind = 'method', summary, on = [], paths = [], signals = [], errors = [], avoid = '', uses = [], nearby, from,
-    when = [], not_on: notOn = [], not_when: notWhen = [], ...unknown } = data;
-  requireThat(!Object.keys(unknown).length, `Unknown card fields: ${Object.keys(unknown).join(', ')}`);
+    when = [], not_on: notOn = [], not_when: notWhen = [], ...links } = data;
+  const invalid = Object.keys(links).filter(key => !RELATIONS.includes(key));
+  requireThat(!invalid.length, `Unknown card fields: ${invalid.join(', ')}`);
   requireThat(['method', 'need'].includes(kind), 'kind must be method or need');
   const result = { kind, summary: line(summary, 180, 'summary'), on: phrases(on, 'on'),
     paths: phrases(paths, 'paths'), signals: phrases(signals, 'signals'),
     avoid: avoid === '' ? '' : line(avoid, 160, 'avoid'), uses: phrases(uses, 'uses'),
     when: situationList(when, 'when'), not_on: phrases(notOn, 'not_on'), not_when: situationList(notWhen, 'not_when') };
+  for (const relation of RELATIONS) {
+    if (links[relation] === undefined) continue;
+    const refs = phrases(links[relation], relation);
+    for (const ref of refs) parseRef(ref, true);
+    if (refs.length) result[relation] = refs;
+  }
+  requireThat(!result.resolves || kind === 'method', 'Only a method can resolve a need');
   const signatures = phrases(errors, 'errors');
   if (signatures.length) result.errors = signatures;
   for (const p of result.paths) {
@@ -149,9 +158,9 @@ function codeMatcher(parts, terms) {
 }
 
 /** Apply prompt exclusions once, without retaining user text across tool events. */
-export function eligible(records, text) {
+export function eligible(records, text = '', situations = []) {
   const contains = matcher(fold(text.slice(0, 16000)));
-  return records.filter(({ card }) => !card.not_on?.some(contains));
+  return records.filter(({ card }) => !card.not_on?.some(contains) && !card.not_when?.some(name => situations.includes(name)));
 }
 
 /** Explicit triggers, plus fuzzy words for manual lookup. */

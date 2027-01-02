@@ -116,11 +116,13 @@ class RunnerTests(unittest.TestCase):
         import subprocess
         dest = self.root / 'project'
         runner.prepare(runner.CASES / runner.KIOSK, dest, 'original')
-        for name, flags in [('linked', ['--uses', runner.REPLAY]), ('other', []), ('gap', ['--uses', runner.REPLAY, '--need'])]:
+        for name, flags in [('linked', ['--uses', runner.REPLAY]), ('limit', ['--limits', runner.REPLAY]),
+                            ('other', []), ('gap', ['--uses', runner.REPLAY, '--need'])]:
             subprocess.run(['node', '.agents/skills/reactrell/run.mjs', 'keep', name, '--summary', 'Method', *flags],
                            cwd=dest, input=b'Guide.', capture_output=True, check=True)
         self.assertEqual(runner.saved_methods(dest, runner.REPLAY), {
-            'new_records': ['gap@1', 'linked@1', 'other@1'], 'linked_methods': ['linked@1'], 'catalog_error': False})
+            'new_records': ['gap@1', 'limit@1', 'linked@1', 'other@1'],
+            'linked_methods': ['limit@1', 'linked@1'], 'catalog_error': False})
         self.assertEqual(runner.saved_methods(dest, None)['linked_methods'], [])
 
     def test_token_accounting_preserves_cache_breakdown_and_missing_usage(self):
@@ -209,6 +211,8 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(row['hint'])
         self.assertTrue(row['method_read'])
         self.assertFalse(row['read_after_hint'])
+        log.write_text(log.read_text() + json.dumps({'event': 'read', 'ref': runner.SEED, 'afterHint': False}) + '\n')
+        self.assertFalse(runner.observations('', self.root)['read_after_hint'])
         log.write_text(log.read_text() + event('read'))
         self.assertTrue(runner.observations('', self.root)['read_after_hint'])
 

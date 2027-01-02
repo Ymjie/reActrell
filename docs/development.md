@@ -9,6 +9,9 @@ npm test
 # 包含 Pi 1.12 离线 RPC 验证（需要本机已安装 Pi）
 REACTRELL_TEST_PI="$(command -v pi)" npm test
 
+# 对同一组脱敏事件比较提示策略
+node evals/replay.mjs
+
 # 评测脚本的离线回归（需 Python 3.10+）
 python3 -B evals/test_runner.py
 ```
@@ -21,6 +24,7 @@ python3 -B evals/test_runner.py
 | --- | --- |
 | `tests/workshop.test.mjs` | Workshop 核心：发布、退役、快照完整性、版本引用、并发 |
 | `tests/integration.test.mjs` | Pi 适配器端到端：hint 合并、处境、去重、路径解析、usage |
+| `tests/policy.test.mjs` | 请求预算、修正视图、行为信号、离线轨迹回放 |
 | `tests/host.test.mjs` | Codex / Claude hook：安装器、事件映射、静默边界、状态隔离 |
 | `tests/lab.test.mjs` | lab.mjs 无状态函数 |
 | `tests/assess.test.mjs` | assess/distinguish 决策工具 |
@@ -61,7 +65,10 @@ reActrell/
 │   │   ├── match.mjs       # 匹配与排名
 │   │   ├── workspace.mjs   # Workshop 操作
 │   │   ├── usage.mjs       # 用量日志
-│   │   ├── hint.mjs        # 实验性 hook 的提示格式
+│   │   ├── request.mjs     # 请求内观察和候选合并
+│   │   ├── policy.mjs      # 提示时机与预算
+│   │   ├── view.mjs        # 反向关系与修正视图
+│   │   ├── hint.mjs        # 共享提示格式
 │   │   └── hookstate.mjs   # hook 请求级状态（`.actrell/hook-state/`）
 │   └── references/
 │       ├── workshop.md     # workshop 命令完整参考

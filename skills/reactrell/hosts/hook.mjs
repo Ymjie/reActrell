@@ -25,7 +25,9 @@ async function main() {
   if (!event || typeof event !== 'object') return;
   const { handle } = await import(mapper);
   const text = await handle(root, event, { runner });
-  if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: text } }));
+  if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
+    ...(host === 'claude' ? { hookEventName: event.hook_event_name } : {}), additionalContext: text,
+  } }));
 }
 
 main().catch(() => process.exit(0));

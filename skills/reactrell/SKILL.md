@@ -9,13 +9,13 @@ Hints are optional leads, not authorization. Solve the current task first; check
 
 From the project root, set `RA` to the absolute path of the `run.mjs` beside this Skill.
 
-- Pi offers a relevant hint → read its `guide` path directly.
+- Relevant hint → check any `updates` for caveats, then read the relevant `guide` directly.
 - Need to find a method → `node "$RA" find 'what to verify'`.
 - Need the verified snapshot and its guide path → `node "$RA" show NAME@N`.
 - Save a useful check in one call → use `keep` below (`--need` for a specific unresolved gap).
 - Save multiple files or revise → `node "$RA" new NAME --summary 'what it does'` or `node "$RA" new NAME --from NAME@N`. Edit the draft, `inspect NAME@N`, then `publish NAME@N --note 'evidence and limits'`.
 
-Prefer a narrow `--path`, `--signal`, `--error`, or `--when` to `--on`. Use `--on` only for a distinctive request phrase. For adaptations, link the old method with `--uses NAME@N`.
+Prefer a narrow `--path`, `--signal`, `--error`, or `--when` to `--on`. Use `--on` only for a distinctive request phrase. Use `--uses NAME@N` for a plain reference. If your evidence changes earlier advice, link it explicitly with `--limits`, `--refines` or `--contradicts NAME@N`; use `--resolves NAME@N` for a proposed solution to a need.
 
 ```sh
 node "$RA" keep NAME --summary 'what it does' <<'RA_NOTE'

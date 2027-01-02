@@ -44,7 +44,7 @@ const HOSTS = {
   },
   claude: {
     config: '.claude/settings.json',
-    events: ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
+    events: ['UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PostToolBatch'],
     read: data => data.hooks ?? {},
     write: (data, hooks) => ({ ...data, hooks }),
   },

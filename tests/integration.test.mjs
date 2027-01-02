@@ -133,14 +133,21 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   const hooks = {}, commands = {};
   const start = () => extension({ on: (name, handler) => { hooks[name] = handler; }, registerCommand: (name, command) => { commands[name] = command; } });
   start();
-  const notices = [];
-  const ctx = { cwd: root, isProjectTrusted: () => true, ui: { notify: value => notices.push(value) } };
+  const notices = [], statuses = [];
+  const ctx = { cwd: root, isProjectTrusted: () => true,
+    ui: { notify: value => notices.push(value), setStatus: (name, value) => statuses.push([name, value]) } };
+  await hooks.session_start({}, ctx);
+  assert.deepEqual(statuses.at(-1), ['reactrell', 'reActrell · 1 cards · ready']);
   await commands.reactrell.handler('', ctx);
   assert.match(notices[0], /history-check@1/);
   const begin = (prompt, options = {}) => hooks.before_agent_start({ messageType: 'user', prompt }, { ...ctx, ...options });
   assert.equal(await begin('缓存串值', { isProjectTrusted: () => false }), undefined);
   assert.match((await begin('请看一下缓存串值')).message.content, /history-check@1/);
   assert.equal(await begin('让报价接口快一点'), undefined);
+  assert.match(statuses.at(-1)[1], /no match/);
+  await commands.reactrell.handler('explain', ctx);
+  assert.match(notices.at(-1), /tool observations: 0.*\nprompt: 0 candidates/);
+  assert.doesNotMatch(notices.at(-1), /让报价接口快一点/);
   const event = { toolName: 'write', input: { path: 'src/route.js', content: 'cache.set(key, secretValue)' } };
   const boundary = { outcome: 'completed', entries: [{ type: 'custom', customType: 'other', data: {} }], toolResults: [{}] };
   assert.equal(await hooks.tool_result({ ...event, isError: true }, ctx), undefined);
@@ -151,6 +158,10 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   const result = hooks.turn_end(boundary, ctx);
   assert.equal(result.continue, undefined);
   assert.equal(result.entries[0], boundary.entries[0]);
+  assert.match(statuses.at(-1)[1], /1 hints handed off/);
+  await commands.reactrell.handler('explain', ctx);
+  assert.match(notices.at(-1), /1 handed off/);
+  assert.doesNotMatch(notices.at(-1), /secretValue/);
   assert.equal(result.entries[1].type, 'custom_message');
   assert.match(result.entries[1].content, /history-check@1/);
   const hintItems = message => JSON.parse(message.content.split('\n').at(-1));
@@ -247,6 +258,29 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   await cli(root, run, 'retire', ref, '--note', 'No longer applicable.');
   assert.equal(await begin('缓存串值'), undefined);
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
+test('Pi keeps a late diagnostic slot after linked prompt hits and does not treat editing as recovery', async t => {
+  const { root, run } = await install(t, '--pi');
+  const save = (name, ...flags) => cliInput(root, run, 'Guide.', 'keep', name, '--summary', name, ...flags);
+  await save('base', '--on', 'quote');
+  await save('limit', '--limits', 'base@1');
+  await save('other', '--on', 'quote', '--path', 'src/**');
+  await save('locale', '--error', 'Locale mismatch');
+  const { default: extension } = await import(pathToFileURL(join(root, '.pi/extensions/reactrell/index.ts')));
+  const hooks = {};
+  extension({ on: (name, handler) => { hooks[name] = handler; }, registerCommand() {} });
+  const ctx = { cwd: root, isProjectTrusted: () => true, ui: { notify() {} } };
+  const prompt = await hooks.before_agent_start({ messageType: 'user', prompt: 'quote' }, ctx);
+  assert.match(prompt.message.content, /base@1.*limits.*limit@1/);
+  assert.doesNotMatch(prompt.message.content, /other@1/);
+  const boundary = () => hooks.turn_end({ outcome: 'completed', entries: [], toolResults: [{}] }, ctx);
+  // Diagnostics win within a batch, regardless of the callback order.
+  await hooks.tool_result({ toolName: 'read', input: { path: 'src/quote.js' } }, ctx);
+  await hooks.tool_result({ toolName: 'bash', isError: true, content: [{ type: 'text', text: 'Locale mismatch' }] }, ctx);
+  assert.match(boundary().entries[0].content, /locale@1/);
+  await hooks.tool_result({ toolName: 'write', input: { path: 'src/quote.js', content: 'x' } }, ctx);
+  assert.equal(boundary(), undefined);
 });
 
 test('published cards do not inherit prompt wording, task headings or successful Bash output', async t => {

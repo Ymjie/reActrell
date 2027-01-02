@@ -33,7 +33,11 @@ EOF
 | `--not-on PHRASE` | 有此词时不自动提示，可重复 |
 | `--not-when SITUATION` | 有此处境时不自动提示，可重复 |
 | `--avoid TEXT` | 在提示文本里展示的不适用条件 |
-| `--uses NAME@N` | 记录引用的已发布版本，可重复 |
+| `--uses NAME@N` | 普通引用，不表示修正，可重复 |
+| `--refines NAME@N` | 细化指定版本 |
+| `--limits NAME@N` | 给指定版本补充适用限制 |
+| `--contradicts NAME@N` | 提供针对指定版本的反证 |
+| `--resolves NAME@N` | 方法给出某个 `need` 的解答，不自动关闭它 |
 | `--nearby` | 允许弱线索（仅无明确命中时） |
 | `--need` | 标记为未解问题（kind: need） |
 
@@ -43,6 +47,7 @@ EOF
 | --- | --- |
 | `after-failure` | 本次请求内有工具调用失败 |
 | `repeated-failure` | 本次请求内两次或以上失败 |
+| `same-failure-after-edit` | Pi／Claude 在不同工具批次运行同一检查，两次失败命中同一登记签名（或采样文本相同），且中间独立批次成功编辑；其他检查的失败不会打断关联，不推断原因 |
 | `revisit-file` | 本次请求内重复编辑同一文件 |
 | `edited-cleanly` | 本次请求有成功编辑且至今无失败 |
 
@@ -56,7 +61,16 @@ node "$RA" new NAME --summary '描述' [选项]
 node "$RA" publish NAME@N --note '实测证据与局限'
 ```
 
-`new --from NAME@N` 复制已有版本的文件到草稿，可用来修订或派生新方法。
+`new --from NAME@N` 复制已有版本的文件到草稿，可用来修订或派生新方法。关系可重复，必须指向确切的已发布版本，随草稿继承；用 `--clear limits` 等清除。若只想补充限制而不复制原文，可直接保存一条新方法：
+
+```sh
+# 假设已有 coverage@1
+node "$RA" keep budget-floor --summary '故障确定触发且预算紧时，每种触发覆盖一次即可' \
+  --limits coverage@1 --avoid '故障间歇发生' <<'EOF'
+先算可用窗口数。若题目保证每次触发都会出错，检查是否覆盖每种触发，而不是强求每种重复三次。
+EOF
+node "$RA" show coverage@1  # 查看 updates 和历史反向关系 relations
+```
 
 ---
 
@@ -101,5 +115,7 @@ node "$RA" export NAME@N --to DIR      # 导出到普通目录（独立副本，
 ## 用量统计
 
 ```sh
-node "$RA" usage    # 仅统计哪条被提示、后来是否被读取；不记录对话或代码内容
+node "$RA" usage
 ```
+
+`reads` 是读取事件数。新日志只统计结构化工具成功读取该版本的 `files/README.md`；`readsAfterHint` / `readsWithoutHint` 分别统计同一请求里先有提示和未见提示的读取，有记录时才输出。旧日志没有这一标记，继续计入总数，不补猜来源。读取不代表采用、有效或正确。

@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { readdir, rm, rmdir } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { bundle, bytes, directory, manifest, putDirectory, requireThat } from './files.mjs';
-import { card, parseRef, rank } from './match.mjs';
+import { card, parseRef, rank, RELATIONS } from './match.mjs';
+import { incoming, withUpdates } from './view.mjs';
 
 const WORK = '.actrell';
 const HISTORY = `${WORK}/history`;
@@ -125,7 +126,7 @@ export class Workshop {
     return { ref, muted: !!await directory(this.root, path) };
   }
 
-  async create(name, { from, summary, on, paths, signals, errors, avoid, kind, uses, nearby, when, not_on: notOn, not_when: notWhen } = {}) {
+  async create(name, { from, summary, on, paths, signals, errors, avoid, kind, uses, nearby, when, not_on: notOn, not_when: notWhen, ...links } = {}) {
     simpleName(name);
     const latest = (await this.versions(name))[0] || 0;
     requireThat(!latest || from, `${name} exists. Use new ${name} --from ${name} to revise it.`);
@@ -135,6 +136,7 @@ export class Workshop {
     const c = card({ kind: kind ?? prev?.kind, summary: summary ?? prev?.summary,
       on: on ?? prev?.on, paths: paths ?? prev?.paths, signals: signals ?? prev?.signals, errors: errors ?? prev?.errors,
       avoid: avoid ?? prev?.avoid, uses: uses ?? prev?.uses, nearby: nearby ?? prev?.nearby,
+      ...Object.fromEntries(RELATIONS.map(key => [key, links[key] ?? prev?.[key]])),
       when: when ?? prev?.when, not_on: notOn ?? prev?.not_on, not_when: notWhen ?? prev?.not_when, from: base?.record.ref });
     files.set('card.json', json(c));
     const path = `${DRAFTS}/${name}/${latest + 1}`;
@@ -164,7 +166,11 @@ export class Workshop {
   }
 
   async #checkReferences(c) {
-    for (const ref of new Set([c.from, ...c.uses].filter(Boolean))) await this.snapshot(ref);
+    const targets = new Set([c.from, ...c.uses, ...RELATIONS.flatMap(key => c[key] ?? [])].filter(Boolean));
+    for (const ref of targets) {
+      const { record } = await this.snapshot(ref);
+      if (c.resolves?.includes(ref)) requireThat(record.card.kind === 'need', `resolves expects a need: ${ref}`);
+    }
   }
 
   async keep(name, text, metadata, note = KEEP_NOTE) {
@@ -224,11 +230,14 @@ export class Workshop {
   async show(selector) {
     const { record, path } = await this.snapshot(selector);
     const { records, errors } = await this.catalog({ history: true });
-    const users = records.filter(r => r.card.from === record.ref || r.card.uses.includes(record.ref));
+    const relations = incoming(records, record.ref);
+    const linked = new Set(relations.map(link => link.ref));
+    const users = records.filter(r => linked.has(r.ref) || r.card.from === record.ref || r.card.uses.includes(record.ref));
     const { name } = parseRef(record.ref);
     const related = relatedTo(record.card, records.filter(r => r.latest && parseRef(r.ref).name !== name));
     const revisions = (await this.versions(name)).map(version => refOf(name, version));
-    return { ...record, path, guide: `${path}/README.md`, revisions, referencedBy: users.map(r => r.ref), related, errors };
+    return { ...withUpdates(record, records), path, guide: `${path}/README.md`, revisions,
+      referencedBy: users.map(r => r.ref), relations, related, errors };
   }
 
   async exportMethod(ref, folder) {

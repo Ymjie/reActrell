@@ -21,7 +21,21 @@ async function hook(root, host, payload, { cwd = root, env = {} } = {}) {
   return stdout.trim();
 }
 
-async function feed(root, host, input, { cwd, env } = {}) {
+async function feed(root, host, input, { cwd, env, batch = true } = {}) {
+  let event;
+  try { event = JSON.parse(input); } catch { /* test malformed JSON as-is */ }
+  if (host === 'claude' && event?.turn_id) {
+    event.prompt_id = event.turn_id;
+    delete event.turn_id;
+    input = JSON.stringify(event);
+  }
+  const result = await callHook(root, host, input, { cwd, env });
+  if (host !== 'claude' || !batch || event?.hook_event_name !== 'PostToolUse') return result;
+  assert.equal(result, '');
+  return callHook(root, host, JSON.stringify({ ...event, hook_event_name: 'PostToolBatch' }), { cwd, env });
+}
+
+async function callHook(root, host, input, { cwd, env } = {}) {
   const call = exec(process.execPath, [hookEntry(root), host], { cwd: cwd ?? root, timeout: 15000, env: env ? { ...env } : undefined });
   call.child.stdin.on('error', () => {});
   call.child.stdin.end(input);
@@ -47,7 +61,7 @@ test('installer writes Codex hooks.json and Claude settings.json without touchin
   assert.equal(codex.hooks.UserPromptSubmit.length, 1);
   assert.ok(codex.hooks.UserPromptSubmit[0].hooks[0].command.startsWith(`node ${JSON.stringify(hookEntry(root))} codex`));
   const claude = JSON.parse(await readFile(join(root, '.claude/settings.json'), 'utf8'));
-  assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']);
+  assert.deepEqual(Object.keys(claude.hooks).sort(), ['PostToolBatch', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit']);
   assert.ok(claude.hooks.PostToolUse[0].hooks[0].command.endsWith(' claude'));
   assert.equal(await readFile(join(root, '.claude/skills/reactrell/SKILL.md'), 'utf8'),
     await readFile(join(root, '.agents/skills/reactrell/SKILL.md'), 'utf8'));
@@ -156,4 +170,33 @@ test('guide reads are recorded through hook events too', async t => {
   const ref = usage.refs.find(r => r.ref === kept.ref);
   assert.equal(ref.hints, 1);
   assert.equal(ref.reads, 1);
+  assert.equal(ref.readsAfterHint, 1);
+});
+
+test('command hooks fill idle budget from tool-only evidence and attribute manual guide reads', async t => {
+  const { root } = await install(t, '--codex', '--claude');
+  const save = (name, ...flags) => cliInput(root, runnerEntry(root), 'Guide.', 'keep', name, '--summary', name, ...flags);
+  for (const name of ['a', 'b', 'c']) await save(name, '--on', 'quote service');
+  await save('rethink', '--when', 'same-failure-after-edit');
+  await save('scope', '--path', 'src/**');
+  for (const host of ['codex', 'claude']) {
+    let turn = 't';
+    const send = payload => feed(root, host, JSON.stringify({ session_id: 's', turn_id: turn, ...payload }));
+    const tool = (name, path, response) => send({ hook_event_name: 'PostToolUse', tool_name: name,
+      tool_input: { path, file_path: path, command: 'npm test' }, tool_response: response });
+    const initial = parse(await send({ hook_event_name: 'UserPromptSubmit', prompt: 'quote service' }));
+    assert.doesNotMatch(initial, /c@1/);
+    const fail = () => tool(host === 'codex' ? 'shell' : 'Bash', undefined, { is_error: true, output: 'private error' });
+    assert.equal(await fail(), '');
+    assert.match(parse(await tool(host === 'codex' ? 'apply_patch' : 'Write', 'src/private.js')), /scope@1/);
+    assert.equal(await fail(), ''); // the three-version hard cap does not grow
+    turn = 'second';
+    await send({ hook_event_name: 'UserPromptSubmit', prompt: 'review' });
+    const read = host === 'codex' ? 'read_file' : 'Read';
+    await tool(read, '.actrell/history/scope/1/files/README.md');
+    assert.equal(await tool(read, 'src/private.js'), '');
+  }
+  const usage = JSON.parse((await exec(process.execPath, [runnerEntry(root), 'usage'], { cwd: root })).stdout);
+  assert.equal(usage.refs.find(r => r.ref === 'scope@1').readsWithoutHint, 2);
+  assert.doesNotMatch(await readFile(join(root, '.actrell/usage.jsonl'), 'utf8'), /private|quote service/);
 });
