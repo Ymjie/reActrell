@@ -333,3 +333,23 @@ test('usage metadata records only hint and read events and refuses linked logs',
   await link(join(root, '.actrell/usage.jsonl'), join(root, 'linked-log'));
   assert.throws(() => recordUsageSync(root, { event: 'hint', ref: 'a@1' }), /linked or non-regular/);
 });
+
+test('drafts link to related drafts on create and publish but never enter automatic recall', async t => {
+  const w = new Workshop(await project(t));
+  const pending = await draft(w, 'cache-miss', { kind: 'need', summary: 'Cache entry missing on retry', paths: ['src/**/cache*.js'] });
+  const result = await draft(w, 'retry-backoff', { kind: 'method', summary: 'Retry with backoff for cache misses', paths: ['src/**/cache*.js'] });
+  assert.deepEqual(result.relatedDrafts.map(x => x.ref), [pending.draft]);
+  // Same-name drafts and unrelated drafts do not leak into the suggestions.
+  const unrelated = await draft(w, 'unrelated', { kind: 'need', summary: 'Database migration ordering', paths: ['db/**'] });
+  await writeFile(join(w.root, result.path, 'README.md'), 'Retry guidance text.');
+  await w.publish(pending.draft, 'Pending draft verified.');
+  const same = await draft(w, 'cache-miss', { from: pending.draft, kind: 'method', summary: 'Cache entry missing on retry, revised' });
+  assert.equal(same.relatedDrafts, undefined);
+  // Publishing surfaces the draft link once, then the draft stays out of the catalog.
+  const published = await w.publish(result.draft, 'Checked against a local fixture.');
+  assert.ok(!published.relatedDrafts || !published.relatedDrafts.some(x => x.ref === pending.draft));
+  assert.deepEqual((await w.catalog()).records.map(r => r.ref).sort(), ['cache-miss@1', 'retry-backoff@1']);
+  assert.equal(unrelated.draft.startsWith('unrelated@'), true);
+  const { drafts } = await w.draftCatalog();
+  assert.deepEqual(drafts.map(d => d.ref).sort(), [same.draft, unrelated.draft].sort());
+});

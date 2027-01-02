@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { canonicalProjectPath, isWorkshopPath, rootAt } from '../lib/files.mjs';
 import { clip, guideRef, hasCaptureReceipt } from '../lib/hint.mjs';
 import { checkKey, Request } from '../lib/request.mjs';
+import { captureStatus } from '../lib/policy.mjs';
 import { recordUsageSync } from '../lib/usage.mjs';
 import { Workshop } from '../lib/workspace.mjs';
 
@@ -24,13 +25,13 @@ export default function reactrell(pi: ExtensionAPI) {
   const sameCwd = (cwd: string) => project && (project.cwd === cwd || project.root === cwd);
   let generation = 0;
   let status: { cwd: string; cards: number; drafts: number; errors: number; phase: string; request?: Request } | undefined;
+  let sessionCapture: { workUnits: number; activated: boolean; saved?: boolean } | undefined;
   function reset() { project = undefined; generation++; }
 
   function statusText(current: NonNullable<typeof status>) {
     const request = current.request;
     const state = request?.state;
-    const capture = !request || !state ? 'idle' : state.capturedInRequest ? 'saved' : state.captureHintShown ? 'offered'
-      : `watching (${state.workUnits}/${request.captureThreshold})`;
+    const capture = !request ? 'idle' : captureStatus({ ...sessionCapture, capturedInRequest: state?.capturedInRequest }, request.captureThreshold);
     return `reActrell · cards: ${current.cards} | drafts: ${current.drafts} | recall: ${current.phase} | capture: ${capture}`;
   }
 
@@ -117,7 +118,8 @@ export default function reactrell(pi: ExtensionAPI) {
       const root = await rootAt(ctx.cwd);
       const { records, errors, drafts } = await inventory(new Workshop(root));
       if (current !== generation || !ctx.isProjectTrusted()) return;
-      project = { root, cwd: ctx.cwd, request: new Request(records), workshopReads: new Set() };
+      sessionCapture ??= { workUnits: 0, activated: false, saved: false };
+      project = { root, cwd: ctx.cwd, request: new Request(records, undefined, undefined, undefined, sessionCapture), workshopReads: new Set() };
       status = { cwd: ctx.cwd, cards: records.length, drafts: drafts.length, errors, phase: 'ready', request: project.request };
       const { text, usage } = project.request.start(event.prompt);
       report(ctx, project.request, usage);
@@ -134,7 +136,10 @@ export default function reactrell(pi: ExtensionAPI) {
     const run = project;
     if (!run || !sameCwd(ctx.cwd) || !ctx.isProjectTrusted()) return;
     if (!event.isError && hasCaptureReceipt(run.root, event.content)) {
+      run.request.sessionCapture.activated = true;
+      run.request.sessionCapture.saved = true;
       run.request.state.capturedInRequest = true;
+      sessionCapture = run.request.sessionCapture;
       try {
         const { records, drafts, errors } = await inventory(new Workshop(run.root));
         if (project === run && status?.request === run.request) {
@@ -202,6 +207,6 @@ export default function reactrell(pi: ExtensionAPI) {
     return { entries: [...event.entries, ...(text ? [entry('reactrell.candidates', text)] : []),
       ...(captureText ? [entry('reactrell.capture', captureText)] : [])] };
   });
-  pi.on('agent_settled', reset);
+  pi.on('agent_settled', () => { sessionCapture = project?.request.sessionCapture; reset(); });
   pi.on('session_shutdown', (_event, ctx) => { reset(); status = undefined; redraw(ctx); });
 }

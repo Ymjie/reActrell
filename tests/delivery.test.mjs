@@ -112,7 +112,8 @@ test('Pi sends an unseen correction after a guide read and rechecks its mute sta
   assert.equal(await begin(), undefined);
   await w.hints('limit@1', true);
   await open();
-  assert.equal(end(), undefined);
+  const captureOnly = end();
+  assert.deepEqual(captureOnly.entries.map(e => e.customType ?? e.type), ['reactrell.capture']);
 });
 
 test('Pi status and explanation never add model messages, including before the first request', async t => {

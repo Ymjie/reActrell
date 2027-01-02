@@ -2,7 +2,7 @@
 import { hash } from './files.mjs';
 import { CAPTURE_NOTE, formatHits, guideRef } from './hint.mjs';
 import { eligible, nearbyHint, rank } from './match.mjs';
-import { CAPTURE_BATCH_THRESHOLD, HINT_BYTES, capture, select } from './policy.mjs';
+import { CAPTURE_BATCH_THRESHOLD, HINT_BYTES, select } from './policy.mjs';
 import { incoming } from './view.mjs';
 
 export const MAX_DEFERRED = 24;
@@ -39,11 +39,17 @@ function remember(list, value, key) {
 }
 
 export class Request {
-  constructor(records, state = initialState(), policy = select, captureThreshold = CAPTURE_BATCH_THRESHOLD) {
+  constructor(records, state = initialState(), policy = select, captureThreshold = CAPTURE_BATCH_THRESHOLD,
+    sessionCapture = state?.sessionCapture ?? { workUnits: 0, activated: false }) {
+    this.sessionCapture = sessionCapture ?? { workUnits: 0, activated: false };
+    this.sessionCapture.workUnits = Math.min(this.sessionCapture.workUnits ?? 0, 1_000_000);
+    this.sessionCapture.activated = this.sessionCapture.activated === true;
+    this.sessionCapture.saved = this.sessionCapture.saved === true;
     this.records = records;
     this.state = state;
     this.policy = policy;
     this.captureThreshold = captureThreshold;
+    // Per-request flags persist in state; session counters accumulate across requests.
     this.pending = new Map();
     this.guides = new Set();
     this.explanation = { excludedAtStart: 0, observations: 0, duplicates: 0, skippedBoundaries: 0, handedOff: 0, decisions: [] };
@@ -131,7 +137,10 @@ export class Request {
       state.workIds.push(key);
       if (state.workIds.length > 2 * MAX_RECENT) state.workIds.shift();
     }
-    if (count) state.workUnits++;
+    if (count) {
+      state.workUnits++;
+      this.sessionCapture.workUnits = Math.min(this.sessionCapture.workUnits + 1, 1_000_000);
+    }
     return true;
   }
 
@@ -194,11 +203,11 @@ export class Request {
     });
     const text = formatHits(hits);
     let captureDecision = 'skipped';
-    if (!prompt && offerCapture && capture(state, this.captureThreshold)) {
+    if (!prompt && offerCapture && !this.sessionCapture.activated && !state.capturedInRequest && !state.captureHintShown && this.sessionCapture.workUnits >= this.captureThreshold) {
       captureDecision = Buffer.byteLength(text ? `${text}\n\n${CAPTURE_NOTE}` : CAPTURE_NOTE) <= HINT_BYTES ? 'offered' : 'deferred-bytes';
     }
     const captureText = captureDecision === 'offered' ? CAPTURE_NOTE : undefined;
-    if (captureText) state.captureHintShown = true;
+    if (captureText) { state.captureHintShown = true; this.sessionCapture.activated = true; }
     // The exact recurrence is fresh evidence, not a sticky match on later tools.
     state.recurring = false;
     const stage = prompt ? 'prompt' : 'tools';

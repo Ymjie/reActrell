@@ -53,6 +53,14 @@ function relatedTo(c, records) {
     source: c.signals.join('\n'), diagnostic: c.errors ?? [], limit: 3 });
 }
 
+// Drafts never enter automatic recall; they surface only as links on explicit lookups.
+function relatedDrafts(c, drafts) {
+  const other = drafts.filter(d => d.card.kind !== c.kind);
+  return rank(other, { text: [c.summary, ...c.on].join(' '), pathPatterns: c.paths,
+    source: c.signals.join('\n'), diagnostic: c.errors ?? [], limit: 3 })
+    .map(hit => ({ ref: hit.ref, summary: hit.summary, score: hit.score }));
+}
+
 export class Workshop {
   constructor(root) { this.root = root; }
 
@@ -168,7 +176,11 @@ export class Workshop {
     files.set('card.json', json(c));
     const path = `${DRAFTS}/${name}/${latest + 1}`;
     await putDirectory(this.root, path, files);
-    return { draft: refOf(name, latest + 1), path, card: c };
+    const pending = await this.draftCatalog();
+    const drafts = relatedDrafts(c, pending.drafts.filter(d => parseRef(d.ref).name !== name));
+    const allErrors = pending.errors;
+    return { draft: refOf(name, latest + 1), path, card: c,
+      ...(drafts.length ? { relatedDrafts: drafts } : {}), errors: allErrors.length ? allErrors : undefined };
   }
 
   async #draftPath(ref) {
@@ -239,11 +251,12 @@ export class Workshop {
 
   async #publish(name, version, files, c, note) {
     // Compute suggestions before committing so a failed lookup never masks a successful write.
-    const { records, errors } = await this.catalog();
+    const [{ records, errors }, pending] = await Promise.all([this.catalog(), this.draftCatalog()]);
+    const drafts = relatedDrafts(c, pending.drafts.filter(d => parseRef(d.ref).name !== name));
     const related = relatedTo(c, records.filter(r => parseRef(r.ref).name !== name));
     const warnings = triggerWarnings(c);
     const result = await this.#commit(name, version, note, { files });
-    return { ...result, related, errors, ...(!canSuggest(c) ? { manualOnly: true } : {}), ...(warnings.length ? { warnings } : {}) };
+    return { ...result, related, ...(drafts.length ? { relatedDrafts: drafts } : {}), errors, ...(!canSuggest(c) ? { manualOnly: true } : {}), ...(warnings.length ? { warnings } : {}) };
   }
 
   async retire(ref, note) {

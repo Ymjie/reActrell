@@ -156,7 +156,7 @@ test('state keys are isolated per host/session/request and never store plaintext
   await feed(root, 'codex', JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '缓存串值', session_id: 'codex-session', turn_id: 'turn-a' }));
   const dir = join(root, '.actrell/hook-state');
   const names = await readdir(dir);
-  assert.equal(names.filter(name => name.endsWith('.json')).length, 2);
+  assert.equal(names.filter(name => name.endsWith('.json')).length, 4); // request + session state per host
   for (const name of names) {
     const body = await readFile(join(dir, name), 'utf8');
     assert.doesNotMatch(body, /缓存串值|claude-session|codex-session|turn-a/);

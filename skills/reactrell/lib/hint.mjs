@@ -18,7 +18,7 @@ export function clip(text, edge = 24_000) {
   ];
 }
 
-export const CAPTURE_NOTE = 'reActrell · Optional capture: if a transferable method or counterexample emerged, use the reactrell skill (`keep` to publish, `new` for a draft: Applies when / Minimal check / Skip when); otherwise ignore.';
+export const CAPTURE_NOTE = 'reActrell · Active in this project. Before finishing non-trivial work in this session, if a transferable method or counterexample emerges, save it via the reactrell skill (`keep` to publish, `new` for a draft: Applies when / Minimal check / Skip when); otherwise ignore.';
 
 // Read only bounded text from host results. A receipt is a complete CLI JSON
 // line, not an inference from a tool name, command string, or directory diff.

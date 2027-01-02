@@ -7,8 +7,10 @@ export const HINT_BYTES = 4096;
 export const CAPTURE_BATCH_THRESHOLD = 3;
 export const CAPTURE_CALL_THRESHOLD = 5;
 
-export function capture(state, threshold) {
-  return !state.capturedInRequest && !state.captureHintShown && state.workUnits >= threshold;
+export function captureStatus(state, threshold) {
+  if (state?.capturedInRequest || state?.saved) return 'saved';
+  if (state?.activated || state?.captureHintShown) return 'active';
+  return `watching (${Math.min(state?.workUnits ?? 0, threshold)}/${threshold})`;
 }
 const recurrence = 'same-failure-after-edit';
 const priority = hit => hit.correction ? 4 : hit.when?.includes(recurrence) ? 3 : hit.diagnostic ? 2 : 0;

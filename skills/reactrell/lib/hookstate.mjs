@@ -19,7 +19,7 @@ function keyOf(host, session, agent, request) {
 
 function locate(root, { host, session, agent, request }, create) {
   const valid = id => typeof id === 'string' && id.length > 0 && id.length <= 2048;
-  if (!valid(session) || !valid(request) || (agent !== undefined && !valid(agent))) return undefined;
+  if (!valid(session) || (!valid(request) && request !== '') || (agent !== undefined && !valid(agent))) return undefined;
   const dir = join(root, STATE);
   for (const path of [join(root, '.actrell'), dir]) {
     if (create) {
@@ -100,6 +100,23 @@ export function hasRecallCandidates(root, identity) {
   const location = locate(root, identity, false);
   const state = location && read(location.dir, location.key);
   if (state?.started && state.request === digest(identity.request)) return state.allowed.length > 0;
+}
+
+/** Session counters use the same atomic state files and expiry as requests. */
+export function readCaptureSession(root, host, session, agent) {
+  if (typeof session !== 'string' || !session || session.length > 2048) return undefined;
+  const location = locate(root, { host, session, agent, request: '' }, false);
+  const state = location && read(location.dir, location.key);
+  if (!state || typeof state.workUnits !== 'number') return undefined;
+  return { workUnits: Math.min(Math.max(state.workUnits, 0), 1_000_000), activated: state.activated === true, saved: state.saved === true };
+}
+
+export function updateCaptureSession(root, host, session, agent, mutate) {
+  if (typeof session !== 'string' || !session || session.length > 2048) return undefined;
+  return updateState(root, { host, session, agent, request: '' }, state => {
+    const next = mutate({ workUnits: state?.workUnits ?? 0, activated: state?.activated === true });
+    return next === false ? undefined : { ...state, ...next };
+  });
 }
 
 /**

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import piExtension from '../skills/reactrell/hosts/pi.ts';
 import { CAPTURE_NOTE } from '../skills/reactrell/lib/hint.mjs';
 import { card } from '../skills/reactrell/lib/match.mjs';
@@ -42,11 +43,13 @@ for (const [host, threshold] of [['claude', CAPTURE_BATCH_THRESHOLD], ['codex', 
       if (i === 1) assert.equal(await boundary(send, host, [...tools].reverse()), undefined);
     }
     const dir = join(root, '.actrell/hook-state');
-    const [file] = await readdir(dir);
-    const state = await readFile(join(dir, file), 'utf8');
-    assert.equal(JSON.parse(state).workUnits, threshold + 1);
-    assert.equal(JSON.parse(state).captureHintShown, true);
-    assert.doesNotMatch(state, /private|call-1|other_tool/);
+    const sessionFile = (await readdir(dir)).find(name => {
+      try { return !JSON.parse(readFileSync(join(dir, name), 'utf8')).request; } catch { return false; }
+    });
+    const sessionState = JSON.parse(await readFile(join(dir, sessionFile), 'utf8'));
+    assert.equal(sessionState.workUnits, threshold + 1);
+    assert.equal(sessionState.activated, true);
+    assert.doesNotMatch(await readFile(join(dir, sessionFile), 'utf8'), /private|call-1|other_tool/);
     const next = commandHost(root, host, 'next-request');
     await next('UserPromptSubmit', { prompt: 'next work' });
     for (let i = 1; i < threshold; i++) assert.equal(await boundary(next, host, [unknownTool(i)]), undefined);
@@ -198,7 +201,7 @@ test('Pi counts completed tool batches, exposes watching/offered/saved only to t
   assert.match(statuses.at(-1), /cards: 0 .*drafts: 0 .*capture: watching \(2\/3\)/);
   const offer = end(4);
   assert.deepEqual(offer.entries, [...entries, { type: 'custom_message', customType: 'reactrell.capture', display: true, content: CAPTURE_NOTE }]);
-  assert.match(statuses.at(-1), /capture: offered/);
+  assert.match(statuses.at(-1), /capture: active/);
   await commands.reactrell.handler('explain', ctx);
   assert.match(notices.at(-1), /tools:.*; capture: offered\./);
   assert.equal(end(5), undefined);

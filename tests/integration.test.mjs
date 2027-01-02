@@ -188,7 +188,8 @@ test('installed Pi hooks suggest matching cards in a new run without executing, 
   assert.equal(await begin('让报价接口快一点'), undefined);
   await hooks.tool_result({ ...readResult, input: { path: '../external.js' } }, ctx);
   await hooks.tool_result({ ...readResult, isError: true }, ctx);
-  assert.equal(hooks.turn_end(boundary, ctx), undefined);
+  const captureBoundary = hooks.turn_end(boundary, ctx);
+  assert.equal(captureBoundary?.entries.at(-1)?.customType, 'reactrell.capture');
 
   const bash = { toolName: 'bash', isError: true, input: { command: 'unused' },
     content: [{ type: 'text', text: 'RangeError: quota too small (private logs) cache.set(' }] };
